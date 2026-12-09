@@ -18,12 +18,17 @@ import com.example.data.local.AppRouteRuleEntity
 import com.example.data.local.SoundProfileEntity
 import com.example.data.preferences.UserPreferences
 import com.example.data.update.UpdateCheckState
+import com.example.shizuku.ResolvedSplitRoute
+import com.example.shizuku.ShizukuAvailability
+import com.example.shizuku.ShizukuEngineState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -31,6 +36,7 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
 
     private val app = application as SplitSoundsApp
     private val audioController = app.audioController
+    private val shizukuManager = app.shizukuRoutingManager
     private val localRepo = app.localRepository
     private val prefsRepo = app.preferencesRepository
     private val updateRepo = app.updateRepository
@@ -38,6 +44,7 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
     val streams: StateFlow<List<AudioStreamState>> = audioController.streams
     val outputDevices: StateFlow<List<AudioOutputDevice>> = audioController.outputDevices
     val bridgeState: StateFlow<BridgeSessionState> = AudioBridgeStateHolder.state
+    val shizukuState: StateFlow<ShizukuEngineState> = shizukuManager.state
 
     val rules: StateFlow<List<AppRouteRuleEntity>> = localRepo.rules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -69,8 +76,12 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _pendingBridgeSourcePackage = MutableStateFlow<String?>(null)
 
+    private val _shizukuDiagnostics = MutableStateFlow("")
+    val shizukuDiagnostics: StateFlow<String> = _shizukuDiagnostics.asStateFlow()
+
     init {
         refreshPermissions()
+        shizukuManager.refreshStatus()
         viewModelScope.launch(Dispatchers.IO) {
             localRepo.ensureDefaultProfiles()
             _installedApps.value = audioController.queryInstalledAudioApps()
@@ -81,11 +92,154 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
                 checkForUpdates(silent = true)
             }
         }
+        // Automatically re-sync active Shizuku True Split routes whenever Bluetooth connects/switches
+        viewModelScope.launch {
+            outputDevices
+                .map { list -> list.firstOrNull { it.isBluetooth }?.id }
+                .distinctUntilChanged()
+                .collect {
+                    if (shizukuState.value.availability == ShizukuAvailability.ACTIVE) {
+                        applyTrueSplitInternal(autoApplyMultiSound = false, silent = true)
+                    }
+                }
+        }
+        // Refresh appops Multi-Sound status whenever Shizuku worker connects
+        viewModelScope.launch {
+            shizukuState
+                .map { it.isServiceBound }
+                .distinctUntilChanged()
+                .collect { bound ->
+                    if (bound) {
+                        val packages = rules.value.map { it.packageName }
+                        if (packages.isNotEmpty()) {
+                            shizukuManager.refreshMultiSoundStates(packages)
+                        }
+                        refreshShizukuDiagnostics()
+                    }
+                }
+        }
     }
 
     fun refreshAll() {
         audioController.refreshAll()
         refreshPermissions()
+        shizukuManager.refreshStatus()
+    }
+
+    fun refreshShizukuStatus() {
+        shizukuManager.refreshStatus()
+        refreshShizukuDiagnostics()
+    }
+
+    fun refreshShizukuDiagnostics() {
+        viewModelScope.launch {
+            _shizukuDiagnostics.value = shizukuManager.fetchLiveDiagnostics()
+        }
+    }
+
+    fun requestShizukuPermission() {
+        val triggered = shizukuManager.requestPermission()
+        if (!triggered) {
+            postMessage("Shizuku isn't running yet. Start Shizuku via Wi-Fi or USB first.")
+        }
+    }
+
+    fun startTrueSplitRouting(autoApplyMultiSound: Boolean = true) {
+        viewModelScope.launch {
+            applyTrueSplitInternal(autoApplyMultiSound = autoApplyMultiSound, silent = false)
+        }
+    }
+
+    fun stopTrueSplitRouting() {
+        viewModelScope.launch {
+            shizukuManager.clearTrueSplit()
+            refreshShizukuDiagnostics()
+            postMessage("True Split stopped—apps returned to normal Pixel routing.")
+        }
+    }
+
+    fun toggleMultiSoundForApp(packageName: String, appLabel: String, enable: Boolean) {
+        viewModelScope.launch {
+            val result = shizukuManager.setMultiSoundIgnore(packageName, enable)
+            result.onSuccess { msg ->
+                postMessage(msg)
+            }.onFailure { err ->
+                postMessage(err.localizedMessage ?: "Failed to update Multi-Sound for $appLabel.")
+            }
+            refreshShizukuDiagnostics()
+        }
+    }
+
+    private suspend fun applyTrueSplitInternal(autoApplyMultiSound: Boolean, silent: Boolean) {
+        audioController.refreshOutputDevices()
+        val enabledRules = rules.value.filter { it.isEnabled }
+        if (enabledRules.isEmpty()) {
+            if (!silent) postMessage("Add and enable at least one app route before starting True Split.")
+            return
+        }
+
+        val currentOutputs = outputDevices.value
+        val connectedBt = currentOutputs.firstOrNull { it.isBluetooth }
+        val builtInSpeaker = currentOutputs.firstOrNull {
+            it.type == com.example.audio.AudioOutputType.BUILTIN_SPEAKER
+        }
+
+        val resolved = mutableListOf<ResolvedSplitRoute>()
+        var skippedBtRules = 0
+
+        for (rule in enabledRules) {
+            val uid = runCatching {
+                app.packageManager.getApplicationInfo(rule.packageName, 0).uid
+            }.getOrNull() ?: continue
+
+            val wantsBt = rule.targetDeviceName.equals(TARGET_CONNECTED_BLUETOOTH, ignoreCase = true) ||
+                rule.targetDeviceType.contains("Bluetooth", ignoreCase = true)
+
+            val sink = if (wantsBt) connectedBt else builtInSpeaker
+            if (sink == null) {
+                if (wantsBt) skippedBtRules++
+                continue
+            }
+
+            resolved.add(
+                ResolvedSplitRoute(
+                    packageName = rule.packageName,
+                    appLabel = rule.appLabel,
+                    uid = uid,
+                    targetDeviceId = sink.id,
+                    targetDeviceName = sink.name,
+                ),
+            )
+        }
+
+        if (resolved.isEmpty()) {
+            if (skippedBtRules > 0 && connectedBt == null) {
+                if (!silent) {
+                    postMessage("Connect a Bluetooth device first to apply Connected Bluetooth routes.")
+                } else {
+                    shizukuManager.clearTrueSplit()
+                }
+            } else if (!silent) {
+                postMessage("No resolvable audio outputs found for your enabled routes.")
+            }
+            return
+        }
+
+        // Stop standard mirror Capture Bridge if running so audio isn't duplicated
+        if (bridgeState.value.isRunning) {
+            app.startService(AudioBridgeService.createStopIntent(app))
+        }
+
+        val result = shizukuManager.applyTrueSplit(resolved, autoApplyMultiSound)
+        refreshShizukuDiagnostics()
+        if (!silent) {
+            result.onSuccess { summary ->
+                val btNote = if (skippedBtRules > 0) " (connect Bluetooth to activate BT routes)" else ""
+                postMessage("$summary$btNote")
+            }.onFailure { err ->
+                postMessage(err.localizedMessage ?: "True Split failed to register AudioPolicy.")
+            }
+        }
     }
 
     fun refreshPermissions() {

@@ -86,6 +86,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.update.UpdateCheckState
+import com.example.shizuku.ShizukuAvailability
+import com.example.shizuku.ShizukuRoutingManager
 import com.example.tile.SplitSoundsTileService
 import com.example.ui.SplitSoundsViewModel
 import com.example.ui.screens.DevicesProfilesScreen
@@ -136,6 +138,7 @@ class MainActivity : ComponentActivity() {
                     onOpenExternalUrl = { url -> openUrlInBrowser(url) },
                     onOpenAppSettings = { openAppInfoSettings() },
                     onOpenTargetApp = { pkg -> launchInstalledApp(pkg) },
+                    onOpenShizukuApp = { openShizukuOrStore() },
                     onCopyCommand = { text, toast -> copyToClipboard(text, toast) },
                     onOpenDeveloperOptions = { openDeveloperOptions() },
                     onOpenTilePreview = {
@@ -224,6 +227,15 @@ class MainActivity : ComponentActivity() {
             viewModel.postMessage("Enable Developer Options in Settings → About phone → tap Build number 7 times.")
         }
     }
+
+    private fun openShizukuOrStore() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(ShizukuRoutingManager.SHIZUKU_PACKAGE_NAME)
+        if (launchIntent != null) {
+            startActivity(launchIntent)
+        } else {
+            openUrlInBrowser(ShizukuRoutingManager.SHIZUKU_PLAY_STORE_URL)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -236,6 +248,7 @@ private fun SplitSoundsMainScreen(
     onOpenExternalUrl: (String) -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenTargetApp: (String) -> Unit,
+    onOpenShizukuApp: () -> Unit,
     onCopyCommand: (String, String) -> Unit,
     onOpenDeveloperOptions: () -> Unit,
     onOpenTilePreview: () -> Unit,
@@ -247,6 +260,8 @@ private fun SplitSoundsMainScreen(
     val streams by viewModel.streams.collectAsStateWithLifecycle()
     val outputDevices by viewModel.outputDevices.collectAsStateWithLifecycle()
     val bridgeState by viewModel.bridgeState.collectAsStateWithLifecycle()
+    val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+    val shizukuDiagnostics by viewModel.shizukuDiagnostics.collectAsStateWithLifecycle()
     val rules by viewModel.rules.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
@@ -353,8 +368,11 @@ private fun SplitSoundsMainScreen(
                                     .size(10.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (bridgeState.isRunning) MaterialTheme.colorScheme.tertiary
-                                        else MaterialTheme.colorScheme.primary,
+                                        if (bridgeState.isRunning || shizukuState.availability == ShizukuAvailability.ACTIVE) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
                                     ),
                             )
                             Text(
@@ -470,6 +488,7 @@ private fun SplitSoundsMainScreen(
                                 streams = streams,
                                 outputDevices = outputDevices,
                                 bridgeState = bridgeState,
+                                shizukuState = shizukuState,
                                 preferences = preferences,
                                 hasBluetoothPermission = viewModel.hasBluetoothPermission(),
                                 updateState = updateState,
@@ -480,6 +499,16 @@ private fun SplitSoundsMainScreen(
                                 onSelectOutputDevice = viewModel::selectBridgeTargetDevice,
                                 onStartBridge = { triggerBridgeStartFlow("Captured App Audio") },
                                 onStopBridge = viewModel::stopBridge,
+                                onStopTrueSplit = viewModel::stopTrueSplitRouting,
+                                onOpenRoutingTab = {
+                                    navController.navigate(ROUTE_ROUTING) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
                                 onRequestPinTile = onPinQuickSettingsTile,
                                 onRequestBluetoothPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -501,6 +530,8 @@ private fun SplitSoundsMainScreen(
                                 installedApps = installedApps,
                                 outputDevices = outputDevices,
                                 bridgeState = bridgeState,
+                                shizukuState = shizukuState,
+                                shizukuDiagnostics = shizukuDiagnostics,
                                 onAddRule = viewModel::saveAppRouteRule,
                                 onToggleRule = viewModel::toggleRuleEnabled,
                                 onDeleteRule = viewModel::deleteRule,
@@ -512,10 +543,17 @@ private fun SplitSoundsMainScreen(
                                         preferredDeviceName = rule.targetDeviceName,
                                     )
                                 },
+                                onAuthorizeShizuku = viewModel::requestShizukuPermission,
+                                onStartTrueSplit = { viewModel.startTrueSplitRouting(autoApplyMultiSound = true) },
+                                onStopTrueSplit = viewModel::stopTrueSplitRouting,
+                                onToggleMultiSoundDirect = viewModel::toggleMultiSoundForApp,
+                                onRefreshShizuku = viewModel::refreshShizukuStatus,
+                                onOpenShizukuApp = onOpenShizukuApp,
                                 onOpenTargetApp = onOpenTargetApp,
                                 onRefreshApps = viewModel::refreshInstalledApps,
                                 onCopyCommand = onCopyCommand,
                                 onOpenDeveloperOptions = onOpenDeveloperOptions,
+                                onOpenExternalUrl = onOpenExternalUrl,
                             )
                         }
 

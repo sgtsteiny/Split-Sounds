@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### Added
+- **Direct Shizuku True Split Audio Engine**: Built-in Shizuku `UserService` (`dev.rikka.shizuku:api` & `provider` over AIDL) that runs under `com.android.shell` (`MODIFY_AUDIO_ROUTING`) without root to register exclusive per-UID Android `AudioPolicy` routes (two-tier `AudioMix ROUTE_FLAG_RENDER` + `setUidDeviceAffinity` fallback) so Spotify plays exclusively on Connected Bluetooth while TikTok plays exclusively on Phone Speaker with zero cross-bleed.
+- **One-Tap Automatic Multi-Sound Focus**: When Shizuku is running, Split Sounds automatically applies and toggles `TAKE_AUDIO_FOCUS ignore` / `allow` directly from the app (no manual shell typing) so TikTok stops pausing Spotify.
+- **Live Bluetooth Policy Auto-Resync**: Automatically re-applies active True Split routes whenever Bluetooth audio hardware connects, disconnects, or switches devices.
+- **Cellular-Only Standby & Dual-Path Activation Guide**: Honest **True Split Engine** hero card on the Routing tab and status chip on Mixer clearly showing standby status when on cellular-only, with step-by-step Wi-Fi Wireless Debugging and zero-Wi-Fi USB/WebADB activation instructions plus live Shizuku diagnostics.
+- **Zero-Touch Auto-Release Workflow**: Pushing a bumped `versionName` to `main` from AI Studio now automatically creates the matching `v*` tag, builds and signs the APK, and publishes the GitHub Release (skipping cleanly when the version is already tagged).
+
+### Changed
+- **Honest Mirror Bridge Labeling**: Clearly labels the standard non-Shizuku Capture Bridge as **Mirror Bridge (Copies Audio)** so it is easy to tell apart from exclusive True Split mode.
+
 ## [1.0.1] - 2026-12-08
 
 ### Fixed

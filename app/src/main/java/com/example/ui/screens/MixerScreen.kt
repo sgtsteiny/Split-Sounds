@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -53,6 +54,8 @@ import com.example.audio.AudioStreamState
 import com.example.audio.BridgeSessionState
 import com.example.data.preferences.UserPreferences
 import com.example.data.update.UpdateCheckState
+import com.example.shizuku.ShizukuAvailability
+import com.example.shizuku.ShizukuEngineState
 import com.example.ui.components.BridgeGainPillSlider
 import com.example.ui.components.OutputDeviceChip
 import com.example.ui.components.PixelVolumePillSlider
@@ -63,6 +66,7 @@ fun MixerScreen(
     streams: List<AudioStreamState>,
     outputDevices: List<AudioOutputDevice>,
     bridgeState: BridgeSessionState,
+    shizukuState: ShizukuEngineState,
     preferences: UserPreferences,
     hasBluetoothPermission: Boolean,
     updateState: UpdateCheckState,
@@ -73,6 +77,8 @@ fun MixerScreen(
     onSelectOutputDevice: (AudioOutputDevice) -> Unit,
     onStartBridge: () -> Unit,
     onStopBridge: () -> Unit,
+    onStopTrueSplit: () -> Unit,
+    onOpenRoutingTab: () -> Unit,
     onRequestPinTile: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onDismissSetupBanner: () -> Unit,
@@ -104,9 +110,12 @@ fun MixerScreen(
             }
         }
 
-        // Hero Bridge & Active Audio Status Card
+        // Hero True Split / Capture Bridge Status Card
         item(key = "hero_bridge") {
-            val containerBrush = if (bridgeState.isRunning) {
+            val isTrueSplitActive = shizukuState.availability == ShizukuAvailability.ACTIVE
+            val isAnyActive = isTrueSplitActive || bridgeState.isRunning
+
+            val containerBrush = if (isAnyActive) {
                 Brush.linearGradient(
                     listOf(
                         MaterialTheme.colorScheme.tertiaryContainer,
@@ -146,33 +155,34 @@ fun MixerScreen(
                                     .size(44.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (bridgeState.isRunning) MaterialTheme.colorScheme.tertiary
+                                        if (isAnyActive) MaterialTheme.colorScheme.tertiary
                                         else MaterialTheme.colorScheme.primary,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = "Audio Bridge status",
-                                    tint = if (bridgeState.isRunning) MaterialTheme.colorScheme.onTertiary
+                                    imageVector = if (isTrueSplitActive) Icons.Rounded.Bolt else Icons.Rounded.GraphicEq,
+                                    contentDescription = "Audio routing status",
+                                    tint = if (isAnyActive) MaterialTheme.colorScheme.onTertiary
                                     else MaterialTheme.colorScheme.onPrimary,
                                 )
                             }
                             Column {
                                 Text(
-                                    text = if (bridgeState.isRunning) {
-                                        if (bridgeState.isUidIsolated) "Bridge Live • Single-App UID" else "Audio Bridge Live"
-                                    } else {
-                                        "Audio Capture Bridge"
+                                    text = when {
+                                        isTrueSplitActive -> "True Split • Exclusive"
+                                        bridgeState.isRunning && bridgeState.isUidIsolated -> "Mirror Bridge • Single UID"
+                                        bridgeState.isRunning -> "Mirror Bridge Live"
+                                        else -> "Mirror Bridge (Copies Audio)"
                                     },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = if (bridgeState.isRunning) {
-                                        "${bridgeState.sourceAppLabel} → ${bridgeState.targetDeviceName} (copy mirror)"
-                                    } else {
-                                        "Target: ${bridgeState.targetDeviceName} • $activeCount active stream${if (activeCount == 1) "" else "s"}"
+                                    text = when {
+                                        isTrueSplitActive -> shizukuState.activeRouteSummary
+                                        bridgeState.isRunning -> "${bridgeState.sourceAppLabel} → ${bridgeState.targetDeviceName} (mirrors both outputs)"
+                                        else -> "Target: ${bridgeState.targetDeviceName} • $activeCount active stream${if (activeCount == 1) "" else "s"}"
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -181,7 +191,41 @@ fun MixerScreen(
                         }
                     }
 
-                    AnimatedVisibility(visible = bridgeState.isRunning) {
+                    if (!isTrueSplitActive) {
+                        Surface(
+                            onClick = onOpenRoutingTab,
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            modifier = Modifier.testTag("mixer_shizuku_status_chip"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = when (shizukuState.availability) {
+                                        ShizukuAvailability.READY -> "Shizuku Ready • Tap for Exclusive True Split"
+                                        ShizukuAvailability.NEEDS_PERMISSION -> "Shizuku Running • Tap to Authorize True Split"
+                                        ShizukuAvailability.NOT_RUNNING -> "True Split Standby (Waiting for Shizuku Wi-Fi/USB)"
+                                        ShizukuAvailability.NOT_INSTALLED -> "Want Exclusive Separation? Set up Shizuku in Routing"
+                                        ShizukuAvailability.ERROR -> "True Split Needs Attention • Open Routing"
+                                        ShizukuAvailability.ACTIVE -> "True Split Active"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = bridgeState.isRunning && !isTrueSplitActive) {
                         BridgeGainPillSlider(
                             gainPercent = bridgeState.gainPercent,
                             liveAudioLevel = bridgeState.liveAudioLevel,
@@ -195,35 +239,56 @@ fun MixerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (bridgeState.isRunning) {
-                            Button(
-                                onClick = onStopBridge,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("stop_bridge_button"),
-                            ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Stop Bridge")
+                        when {
+                            isTrueSplitActive -> {
+                                Button(
+                                    onClick = onStopTrueSplit,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError,
+                                    ),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("mixer_stop_true_split_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Stop True Split")
+                                }
                             }
-                        } else {
-                            Button(
-                                onClick = onStartBridge,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("start_bridge_button"),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Start Bridge")
+                            bridgeState.isRunning -> {
+                                Button(
+                                    onClick = onStopBridge,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError,
+                                    ),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("stop_bridge_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Stop Mirror")
+                                }
+                            }
+                            else -> {
+                                Button(
+                                    onClick = onStartBridge,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("start_bridge_button"),
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Start Mirror")
+                                }
                             }
                         }
 
