@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -59,7 +60,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.local.AppRouteRuleEntity
 import com.example.shizuku.ShizukuAvailability
 import com.example.shizuku.ShizukuEngineState
 import com.example.shizuku.ShizukuRoutingManager
@@ -67,16 +67,19 @@ import com.example.shizuku.ShizukuRoutingManager
 @Composable
 fun ShizukuEngineHeroCard(
     shizukuState: ShizukuEngineState,
-    enabledRulesCount: Int,
+    selectedBtAppLabel: String,
+    connectedBluetoothName: String?,
     onAuthorizeShizuku: () -> Unit,
     onStartTrueSplit: () -> Unit,
     onStopTrueSplit: () -> Unit,
     onRefreshShizuku: () -> Unit,
     onOpenShizukuApp: () -> Unit,
-    onInstallShizuku: () -> Unit,
+    onInstallShizukuGitHub: () -> Unit,
     onOpenActivationGuide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasAppSelected = selectedBtAppLabel.isNotBlank()
+
     val brush = when (shizukuState.availability) {
         ShizukuAvailability.ACTIVE -> Brush.linearGradient(
             listOf(
@@ -119,25 +122,32 @@ fun ShizukuEngineHeroCard(
     }
 
     val title = when (shizukuState.availability) {
-        ShizukuAvailability.ACTIVE -> "True Split Active"
-        ShizukuAvailability.READY -> "True Split Engine Ready"
+        ShizukuAvailability.ACTIVE -> "Exclusive Split Active"
+        ShizukuAvailability.READY -> "Exclusive Split Ready"
         ShizukuAvailability.NEEDS_PERMISSION -> "Authorize Shizuku"
         ShizukuAvailability.NOT_RUNNING -> "Waiting for Shizuku"
-        ShizukuAvailability.NOT_INSTALLED -> "True Split Engine (Shizuku)"
-        ShizukuAvailability.ERROR -> "True Split Engine Issue"
+        ShizukuAvailability.NOT_INSTALLED -> "Install Shizuku (Android 16)"
+        ShizukuAvailability.ERROR -> "Split Audio Engine Issue"
     }
 
     val subtitle = when (shizukuState.availability) {
         ShizukuAvailability.ACTIVE ->
-            "Exclusive routing (${shizukuState.activeStrategyLabel}): ${shizukuState.activeRouteSummary}"
-        ShizukuAvailability.READY ->
-            "Shizuku connected. Tap Start True Split to isolate $enabledRulesCount enabled app route${if (enabledRulesCount == 1) "" else "s"} exclusively with zero cross-bleed."
+            "${shizukuState.activeStrategyLabel}: ${shizukuState.activeRouteSummary}"
+        ShizukuAvailability.READY -> {
+            if (!hasAppSelected) {
+                "Shizuku is connected! Choose your Bluetooth app below, then tap Enable Split Audio."
+            } else if (connectedBluetoothName == null) {
+                "Shizuku is connected! Connect a Bluetooth speaker/headphones to route $selectedBtAppLabel exclusively to Bluetooth."
+            } else {
+                "Ready to route ONLY $selectedBtAppLabel to $connectedBluetoothName and keep all other audio on your Pixel speakers."
+            }
+        }
         ShizukuAvailability.NEEDS_PERMISSION ->
-            "Shizuku is running! Grant permission once so Split Sounds can separate app audio exclusively without root."
+            "Shizuku is running! Grant permission once so Split Sounds can move all other apps off Bluetooth without root."
         ShizukuAvailability.NOT_RUNNING ->
-            "Cellular-only standby: standard Capture Bridge only copies audio to both outputs. Start Shizuku next time you're on any Wi-Fi or via USB cable to unlock exclusive separation."
+            "Stock Android 16 requires Shizuku to detach other apps off Bluetooth. Start Shizuku next time you're on any Wi-Fi or via USB cable."
         ShizukuAvailability.NOT_INSTALLED ->
-            "Install Shizuku to unlock exclusive Separate App Sound on your Pixel (Spotify only on Bluetooth, TikTok only on Phone Speaker) with no root."
+            "Skip Google Play on Android 16 (Play's build is outdated). Install the latest Shizuku APK (v13.6.0+) directly from official GitHub Releases."
         ShizukuAvailability.ERROR ->
             shizukuState.lastDiagnosticMessage
     }
@@ -175,7 +185,7 @@ fun ShizukuEngineHeroCard(
                                 ShizukuAvailability.NEEDS_PERMISSION -> Icons.Rounded.Security
                                 else -> Icons.Rounded.Bolt
                             },
-                            contentDescription = "True Split Engine status",
+                            contentDescription = "Split Audio Engine status",
                             tint = badgeOnColor,
                         )
                     }
@@ -192,11 +202,11 @@ fun ShizukuEngineHeroCard(
                         ) {
                             Text(
                                 text = when (shizukuState.availability) {
-                                    ShizukuAvailability.ACTIVE -> "EXCLUSIVE • ZERO BLEED"
+                                    ShizukuAvailability.ACTIVE -> "1 BT APP • OTHERS ON SPEAKER"
                                     ShizukuAvailability.READY -> "SHIZUKU CONNECTED"
                                     ShizukuAvailability.NEEDS_PERMISSION -> "PERMISSION NEEDED"
-                                    ShizukuAvailability.NOT_RUNNING -> "STANDBY • NO WIFI/USB YET"
-                                    ShizukuAvailability.NOT_INSTALLED -> "SHIZUKU NOT INSTALLED"
+                                    ShizukuAvailability.NOT_RUNNING -> "STANDBY • NEEDS WIFI OR USB"
+                                    ShizukuAvailability.NOT_INSTALLED -> "USE GITHUB APK FOR ANDROID 16"
                                     ShizukuAvailability.ERROR -> "CHECK DIAGNOSTICS"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -244,7 +254,7 @@ fun ShizukuEngineHeroCard(
                             ) {
                                 Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Stop True Split")
+                                Text("Stop Split Audio")
                             }
                             FilledTonalButton(
                                 onClick = onStartTrueSplit,
@@ -267,7 +277,7 @@ fun ShizukuEngineHeroCard(
                         ) {
                             Button(
                                 onClick = onStartTrueSplit,
-                                enabled = enabledRulesCount > 0,
+                                enabled = hasAppSelected,
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -277,7 +287,7 @@ fun ShizukuEngineHeroCard(
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (enabledRulesCount > 0) "Start True Split" else "Add a Route First",
+                                    if (hasAppSelected) "Enable Split Audio" else "Pick BT App Below",
                                 )
                             }
                             FilledTonalButton(
@@ -289,7 +299,7 @@ fun ShizukuEngineHeroCard(
                             ) {
                                 Icon(Icons.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Focus & Info")
+                                Text("Info")
                             }
                         }
                     }
@@ -358,16 +368,16 @@ fun ShizukuEngineHeroCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
-                                onClick = onInstallShizuku,
+                                onClick = onInstallShizukuGitHub,
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("install_shizuku_button"),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Get Shizuku")
+                                Text("Shizuku GitHub APK")
                             }
                             FilledTonalButton(
                                 onClick = onOpenActivationGuide,
@@ -376,7 +386,7 @@ fun ShizukuEngineHeroCard(
                                     .height(48.dp)
                                     .testTag("open_activation_guide_button"),
                             ) {
-                                Text("How It Works")
+                                Text("Guide")
                             }
                         }
                     }
@@ -391,10 +401,11 @@ fun ShizukuEngineHeroCard(
 fun ShizukuActivationAndMultiSoundSheet(
     shizukuState: ShizukuEngineState,
     diagnostics: String,
-    focusedRule: AppRouteRuleEntity?,
-    allRules: List<AppRouteRuleEntity>,
+    selectedBtAppPackage: String,
+    selectedBtAppLabel: String,
     onDismiss: () -> Unit,
     onToggleMultiSoundDirect: (String, String, Boolean) -> Unit,
+    onRestoreAllMultiSound: () -> Unit,
     onCopyCommand: (String, String) -> Unit,
     onOpenDeveloperOptions: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -406,16 +417,14 @@ fun ShizukuActivationAndMultiSoundSheet(
         onRefreshDiagnostics()
     }
 
-    val targetApps: List<Pair<String, String>> = remember(focusedRule, allRules) {
-        when {
-            focusedRule != null -> listOf(focusedRule.appLabel to focusedRule.packageName)
-            allRules.isNotEmpty() -> allRules.map { it.appLabel to it.packageName }.distinctBy { it.second }
-            else -> listOf(
-                "TikTok" to "com.zhiliaoapp.musically",
-                "Spotify" to "com.spotify.music",
-                "YouTube" to "com.google.android.youtube",
-            )
-        }
+    val commonSocialApps = remember(selectedBtAppPackage) {
+        listOf(
+            "TikTok" to "com.zhiliaoapp.musically",
+            "YouTube" to "com.google.android.youtube",
+            "Instagram" to "com.instagram.android",
+            "Reddit" to "com.reddit.frontpage",
+            "Chrome" to "com.android.chrome",
+        ).filter { it.second != selectedBtAppPackage }
     }
 
     ModalBottomSheet(
@@ -439,11 +448,11 @@ fun ShizukuActivationAndMultiSoundSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "True Split & Multi-Sound Setup",
+                            text = "Android 16 Shizuku & Focus Guide",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = "Shizuku Activation (Wi-Fi or USB) & Audio Focus",
+                            text = "Exclusive Bluetooth Split Setup (No Root)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -452,106 +461,37 @@ fun ShizukuActivationAndMultiSoundSheet(
                 }
             }
 
-            // Direct Multi-Sound toggles when Shizuku is running, or copyable ADB commands when offline
-            item(key = "multi_sound_section") {
+            // Android 16 Play Store Compatibility Warning + GitHub APK Download
+            item(key = "android16_shizuku_fix") {
                 Card(
                     shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (shizukuState.canApplyTrueSplit) {
-                                "One-Tap Multi-Sound (Stop Auto-Pause)"
-                            } else {
-                                "Multi-Sound Focus (Stop TikTok Pausing Spotify)"
-                            },
+                            text = "Pixel Android 16 Fix: Use Shizuku GitHub APK",
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (shizukuState.canApplyTrueSplit) {
-                                "Toggle below to let apps play together without pausing Spotify. Force-stop & reopen an app once after toggling."
-                            } else {
-                                "Once Shizuku is running, Split Sounds applies this automatically with one tap. You can also run these commands once via USB ADB—they stay permanent even after rebooting."
-                            },
+                            text = "Google Play's version of Shizuku is outdated and shows \"made for an older version of Android\" on Pixel Android 16. Uninstall any Play Store copy and install the latest v13.6.0+ APK directly from Shizuku's official GitHub Releases page instead.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-
-                        targetApps.forEachIndexed { idx, (label, pkg) ->
-                            if (idx > 0) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                            }
-                            if (shizukuState.canApplyTrueSplit) {
-                                val isIgnored = shizukuState.multiSoundIgnoredPackages.contains(pkg)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = label, style = MaterialTheme.typography.labelLarge)
-                                        Text(
-                                            text = if (isIgnored) "Simultaneous playback enabled" else "Default Android focus (pauses other apps)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Switch(
-                                        checked = isIgnored,
-                                        onCheckedChange = { enable ->
-                                            onToggleMultiSoundDirect(pkg, label, enable)
-                                        },
-                                        modifier = Modifier.testTag("direct_multisound_switch_$pkg"),
-                                    )
-                                }
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(text = "$label ($pkg)", style = MaterialTheme.typography.labelLarge)
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            text = "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(10.dp),
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                onCopyCommand(
-                                                    "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
-                                                    "Copied USB ADB Multi-Sound command for $label",
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Copy Enable")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                onCopyCommand(
-                                                    "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS allow",
-                                                    "Copied restore command for $label",
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Text("Copy Reset")
-                                        }
-                                    }
-                                }
-                            }
+                        Button(
+                            onClick = { onOpenExternalUrl(ShizukuRoutingManager.SHIZUKU_GITHUB_URL) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("download_shizuku_github_sheet_button"),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Official Shizuku GitHub Releases")
                         }
                     }
                 }
@@ -578,10 +518,10 @@ fun ShizukuActivationAndMultiSoundSheet(
                             )
                         }
                         Text(
-                            text = "Android's Wireless Debugging requires any Wi-Fi connection (even without internet—like a friend's hotspot or café Wi-Fi):\n" +
-                                "1. Install & open Shizuku from Play Store or GitHub.\n" +
+                            text = "Wireless Debugging works on any Wi-Fi network (even a hotspot without internet):\n" +
+                                "1. Install the GitHub Shizuku APK above and open Shizuku.\n" +
                                 "2. Connect briefly to any Wi-Fi, open Developer Options below, and turn on Wireless debugging.\n" +
-                                "3. Tap Pairing in Shizuku, enter the 6-digit code, and tap Start. You can leave Wi-Fi afterward—Shizuku stays running on cellular until reboot!",
+                                "3. Pair Shizuku with the 6-digit code and tap Start. Once started, Shizuku stays running on cellular until your Pixel reboots!",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -611,7 +551,7 @@ fun ShizukuActivationAndMultiSoundSheet(
                         }
                         Text(
                             text = "1. Turn on USB debugging in Developer Options below.\n" +
-                                "2. Plug into any computer (no software install needed—open app.webadb.com in Chrome) or another Android phone via USB-C.\n" +
+                                "2. Plug into any computer (open app.webadb.com in Chrome—no install needed) or another Android phone via USB-C.\n" +
                                 "3. Run this single command to start Shizuku immediately:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -628,29 +568,102 @@ fun ShizukuActivationAndMultiSoundSheet(
                                 modifier = Modifier.padding(10.dp),
                             )
                         }
+                        FilledTonalButton(
+                            onClick = {
+                                onCopyCommand(
+                                    ShizukuRoutingManager.SHIZUKU_USB_START_CMD,
+                                    "Copied Shizuku USB start command",
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy USB Start Command")
+                        }
+                    }
+                }
+            }
+
+            // Multi-Sound Focus section (direct toggles if Shizuku is running, or copyable ADB commands)
+            item(key = "multi_sound_section") {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    onCopyCommand(
-                                        ShizukuRoutingManager.SHIZUKU_USB_START_CMD,
-                                        "Copied Shizuku USB start command",
-                                    )
-                                },
-                                shape = RoundedCornerShape(999.dp),
+                            Text(
+                                text = "Multi-Sound Focus (${selectedBtAppLabel.ifBlank { "BT App" }} Never Pauses)",
+                                style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Copy USB Command")
+                            )
+                            if (shizukuState.canApplyTrueSplit) {
+                                TextButton(onClick = onRestoreAllMultiSound) {
+                                    Text("Reset All")
+                                }
                             }
-                            OutlinedButton(
-                                onClick = { onOpenExternalUrl(ShizukuRoutingManager.SHIZUKU_PLAY_STORE_URL) },
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text("Shizuku App")
+                        }
+
+                        commonSocialApps.forEachIndexed { idx, (label, pkg) ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            if (shizukuState.canApplyTrueSplit) {
+                                val isIgnored = shizukuState.multiSoundIgnoredPackages.contains(pkg)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = label, style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = if (isIgnored) "Won't pause ${selectedBtAppLabel.ifBlank { "Bluetooth audio" }}" else "Pauses other apps normally",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isIgnored,
+                                        onCheckedChange = { enable ->
+                                            onToggleMultiSoundDirect(pkg, label, enable)
+                                        },
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = label, style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = "cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onCopyCommand(
+                                                "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
+                                                "Copied Multi-Sound command for $label",
+                                            )
+                                        },
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy command for $label")
+                                    }
+                                }
                             }
                         }
                     }

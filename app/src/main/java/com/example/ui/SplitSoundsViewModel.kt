@@ -92,14 +92,14 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
                 checkForUpdates(silent = true)
             }
         }
-        // Automatically re-sync active Shizuku True Split routes whenever Bluetooth connects/switches
+        // Automatically re-sync active Exclusive Bluetooth Split whenever Bluetooth connects/switches
         viewModelScope.launch {
             outputDevices
                 .map { list -> list.firstOrNull { it.isBluetooth }?.id }
                 .distinctUntilChanged()
                 .collect {
                     if (shizukuState.value.availability == ShizukuAvailability.ACTIVE) {
-                        applyTrueSplitInternal(autoApplyMultiSound = false, silent = true)
+                        applyExclusiveBluetoothSplitInternal(silent = true)
                     }
                 }
         }
@@ -110,13 +110,26 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
                 .distinctUntilChanged()
                 .collect { bound ->
                     if (bound) {
-                        val packages = rules.value.map { it.packageName }
-                        if (packages.isNotEmpty()) {
-                            shizukuManager.refreshMultiSoundStates(packages)
+                        val packagesToCheck = buildProtectedMediaPackageList(preferences.value.bluetoothAppPackage)
+                        if (packagesToCheck.isNotEmpty()) {
+                            shizukuManager.refreshMultiSoundStates(packagesToCheck)
                         }
                         refreshShizukuDiagnostics()
                     }
                 }
+        }
+        // Migrate any existing saved Bluetooth Room rule into the primary Bluetooth Exclusive App slot once
+        viewModelScope.launch {
+            val prefs = prefsRepo.preferences.first()
+            if (!prefs.hasBluetoothAppSelected) {
+                val existingBtRule = localRepo.rules.first().firstOrNull {
+                    it.targetDeviceName.equals(TARGET_CONNECTED_BLUETOOTH, ignoreCase = true) ||
+                        it.targetDeviceType.contains("Bluetooth", ignoreCase = true)
+                }
+                if (existingBtRule != null) {
+                    prefsRepo.setBluetoothExclusiveApp(existingBtRule.packageName, existingBtRule.appLabel)
+                }
+            }
         }
     }
 
@@ -140,13 +153,29 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
     fun requestShizukuPermission() {
         val triggered = shizukuManager.requestPermission()
         if (!triggered) {
-            postMessage("Shizuku isn't running yet. Start Shizuku via Wi-Fi or USB first.")
+            postMessage("Shizuku isn't running yet. Install the Android 16 GitHub APK and start Shizuku first.")
         }
     }
 
-    fun startTrueSplitRouting(autoApplyMultiSound: Boolean = true) {
+    fun selectBluetoothExclusiveApp(appItem: InstalledAudioApp) {
         viewModelScope.launch {
-            applyTrueSplitInternal(autoApplyMultiSound = autoApplyMultiSound, silent = false)
+            prefsRepo.setBluetoothExclusiveApp(appItem.packageName, appItem.label)
+            postMessage("Bluetooth app set to ${appItem.label} (all other apps → Phone Speaker)")
+            if (shizukuState.value.availability == ShizukuAvailability.ACTIVE) {
+                applyExclusiveBluetoothSplitInternal(silent = false)
+            }
+        }
+    }
+
+    fun setAutoMultiSoundProtection(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAutoMultiSoundProtection(enabled)
+        }
+    }
+
+    fun startTrueSplitRouting() {
+        viewModelScope.launch {
+            applyExclusiveBluetoothSplitInternal(silent = false)
         }
     }
 
@@ -154,7 +183,7 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             shizukuManager.clearTrueSplit()
             refreshShizukuDiagnostics()
-            postMessage("True Split stopped—apps returned to normal Pixel routing.")
+            postMessage("Split Audio stopped—all apps returned to normal Pixel Bluetooth routing.")
         }
     }
 
@@ -170,11 +199,35 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private suspend fun applyTrueSplitInternal(autoApplyMultiSound: Boolean, silent: Boolean) {
+    fun restoreAllMultiSoundFocus() {
+        viewModelScope.launch {
+            val allToRestore = (
+                shizukuState.value.multiSoundIgnoredPackages +
+                    buildProtectedMediaPackageList(preferences.value.bluetoothAppPackage)
+                ).toList()
+            val result = shizukuManager.restoreAllMultiSoundFocus(allToRestore)
+            result.onSuccess { msg -> postMessage(msg) }
+                .onFailure { err -> postMessage(err.localizedMessage ?: "Could not restore Audio Focus.") }
+            refreshShizukuDiagnostics()
+        }
+    }
+
+    private suspend fun applyExclusiveBluetoothSplitInternal(silent: Boolean) {
         audioController.refreshOutputDevices()
-        val enabledRules = rules.value.filter { it.isEnabled }
-        if (enabledRules.isEmpty()) {
-            if (!silent) postMessage("Add and enable at least one app route before starting True Split.")
+        val prefs = prefsRepo.preferences.first()
+        val btAppPkg = prefs.bluetoothAppPackage
+        val btAppLabel = prefs.bluetoothAppLabel
+
+        if (btAppPkg.isBlank() || btAppLabel.isBlank()) {
+            if (!silent) postMessage("Pick your Bluetooth app (e.g. Spotify) first.")
+            return
+        }
+
+        val btAppUid = runCatching {
+            app.packageManager.getApplicationInfo(btAppPkg, 0).uid
+        }.getOrNull()
+        if (btAppUid == null || btAppUid <= 0) {
+            if (!silent) postMessage("$btAppLabel is no longer installed.")
             return
         }
 
@@ -184,62 +237,67 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
             it.type == com.example.audio.AudioOutputType.BUILTIN_SPEAKER
         }
 
-        val resolved = mutableListOf<ResolvedSplitRoute>()
-        var skippedBtRules = 0
-
-        for (rule in enabledRules) {
-            val uid = runCatching {
-                app.packageManager.getApplicationInfo(rule.packageName, 0).uid
-            }.getOrNull() ?: continue
-
-            val wantsBt = rule.targetDeviceName.equals(TARGET_CONNECTED_BLUETOOTH, ignoreCase = true) ||
-                rule.targetDeviceType.contains("Bluetooth", ignoreCase = true)
-
-            val sink = if (wantsBt) connectedBt else builtInSpeaker
-            if (sink == null) {
-                if (wantsBt) skippedBtRules++
-                continue
-            }
-
-            resolved.add(
-                ResolvedSplitRoute(
-                    packageName = rule.packageName,
-                    appLabel = rule.appLabel,
-                    uid = uid,
-                    targetDeviceId = sink.id,
-                    targetDeviceName = sink.name,
-                ),
-            )
-        }
-
-        if (resolved.isEmpty()) {
-            if (skippedBtRules > 0 && connectedBt == null) {
-                if (!silent) {
-                    postMessage("Connect a Bluetooth device first to apply Connected Bluetooth routes.")
-                } else {
-                    shizukuManager.clearTrueSplit()
-                }
-            } else if (!silent) {
-                postMessage("No resolvable audio outputs found for your enabled routes.")
+        if (connectedBt == null) {
+            if (!silent) {
+                postMessage("Connect a Bluetooth audio device first to route $btAppLabel exclusively to Bluetooth.")
+            } else {
+                shizukuManager.clearTrueSplit()
             }
             return
         }
 
-        // Stop standard mirror Capture Bridge if running so audio isn't duplicated
+        if (builtInSpeaker == null) {
+            if (!silent) postMessage("Built-in phone speaker output not found.")
+            return
+        }
+
+        // Stop standard Mirror Bridge if running so audio isn't duplicated
         if (bridgeState.value.isRunning) {
             app.startService(AudioBridgeService.createStopIntent(app))
         }
 
-        val result = shizukuManager.applyTrueSplit(resolved, autoApplyMultiSound)
+        val packagesToProtect = buildProtectedMediaPackageList(btAppPkg)
+        val result = shizukuManager.applyExclusiveBluetoothSplit(
+            btAppPackage = btAppPkg,
+            btAppLabel = btAppLabel,
+            btAppUid = btAppUid,
+            btDeviceId = connectedBt.id,
+            speakerDeviceId = builtInSpeaker.id,
+            otherMediaPackagesToProtect = packagesToProtect,
+            autoApplyMultiSound = prefs.autoMultiSoundProtection,
+        )
         refreshShizukuDiagnostics()
         if (!silent) {
             result.onSuccess { summary ->
-                val btNote = if (skippedBtRules > 0) " (connect Bluetooth to activate BT routes)" else ""
-                postMessage("$summary$btNote")
+                postMessage("Exclusive Split active: $summary")
             }.onFailure { err ->
-                postMessage(err.localizedMessage ?: "True Split failed to register AudioPolicy.")
+                postMessage(err.localizedMessage ?: "Split Audio failed to register Android AudioPolicy.")
             }
         }
+    }
+
+    private fun buildProtectedMediaPackageList(excludedBtPackage: String): List<String> {
+        val installedSet = installedApps.value.map { it.packageName }.toSet()
+        val installedMediaApps = installedApps.value
+            .filter { it.isMediaCategory }
+            .map { it.packageName }
+        val knownSocialAndVideoApps = listOf(
+            "com.zhiliaoapp.musically", // TikTok
+            "com.ss.android.ugc.trill", // TikTok regional
+            "com.google.android.youtube", // YouTube
+            "com.instagram.android", // Instagram
+            "com.facebook.katana", // Facebook
+            "com.reddit.frontpage", // Reddit
+            "com.twitter.android", // X / Twitter
+            "com.snapchat.android", // Snapchat
+            "tv.twitch.android.app", // Twitch
+            "com.android.chrome", // Chrome
+        ).filter { pkg ->
+            pkg in installedSet || runCatching { app.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+        }
+        return (installedMediaApps + knownSocialAndVideoApps + rules.value.map { it.packageName })
+            .distinct()
+            .filter { it.isNotBlank() && it != excludedBtPackage && it != app.packageName }
     }
 
     fun refreshPermissions() {

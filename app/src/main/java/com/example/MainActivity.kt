@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
         if (launchIntent != null) {
             startActivity(launchIntent)
         } else {
-            openUrlInBrowser(ShizukuRoutingManager.SHIZUKU_PLAY_STORE_URL)
+            openUrlInBrowser(ShizukuRoutingManager.SHIZUKU_GITHUB_URL)
         }
     }
 }
@@ -526,27 +526,28 @@ private fun SplitSoundsMainScreen(
 
                         composable(ROUTE_ROUTING) {
                             RoutingRulesScreen(
+                                preferences = preferences,
                                 rules = rules,
                                 installedApps = installedApps,
                                 outputDevices = outputDevices,
                                 bridgeState = bridgeState,
                                 shizukuState = shizukuState,
                                 shizukuDiagnostics = shizukuDiagnostics,
-                                onAddRule = viewModel::saveAppRouteRule,
-                                onToggleRule = viewModel::toggleRuleEnabled,
-                                onDeleteRule = viewModel::deleteRule,
-                                onLaunchBridgeForRule = { rule ->
-                                    viewModel.setBridgeGain(rule.targetVolumePercent)
+                                onSelectBluetoothApp = viewModel::selectBluetoothExclusiveApp,
+                                onToggleAutoMultiSound = viewModel::setAutoMultiSoundProtection,
+                                onLaunchBridgeForApp = { label, pkg, target ->
                                     triggerBridgeStartFlow(
-                                        sourceLabel = rule.appLabel,
-                                        sourcePackageName = rule.packageName,
-                                        preferredDeviceName = rule.targetDeviceName,
+                                        sourceLabel = label,
+                                        sourcePackageName = pkg,
+                                        preferredDeviceName = target,
                                     )
                                 },
+                                onStopBridge = viewModel::stopBridge,
                                 onAuthorizeShizuku = viewModel::requestShizukuPermission,
-                                onStartTrueSplit = { viewModel.startTrueSplitRouting(autoApplyMultiSound = true) },
+                                onStartTrueSplit = viewModel::startTrueSplitRouting,
                                 onStopTrueSplit = viewModel::stopTrueSplitRouting,
                                 onToggleMultiSoundDirect = viewModel::toggleMultiSoundForApp,
+                                onRestoreAllMultiSound = viewModel::restoreAllMultiSoundFocus,
                                 onRefreshShizuku = viewModel::refreshShizukuStatus,
                                 onOpenShizukuApp = onOpenShizukuApp,
                                 onOpenTargetApp = onOpenTargetApp,

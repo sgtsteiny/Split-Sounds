@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-09
+
+### Changed
+- **One Bluetooth App + Phone Speaker Default Workflow**: Redesigned the Routing tab around Samsung Separate App Sound simplicity—pick **one Bluetooth Exclusive App** (e.g., Spotify) to stay pinned to whichever Bluetooth device is connected, while **all other apps** (TikTok, YouTube, Instagram, browser videos, system media) automatically play through the Pixel speakers as if Bluetooth were not connected.
+- **Android 16 Shizuku Compatibility Fix**: Updated all in-app Shizuku download links and setup guidance to point directly to the official **Shizuku GitHub Releases** APK (v13.6.0+), bypassing the outdated Google Play Store build that shows "made for an older version of Android" on Pixel Android 16.
+- **Collapsible Mirror Bridge Fallback**: Moved the non-Shizuku Mirror Copy bridge into an optional collapsible fallback section with honest labeling so it never confuses the primary Separate App Sound flow.
+
+### Added
+- **Dual-Strategy Exclusive Bluetooth Split Engine**: Upgraded the Shizuku privileged routing worker with both Dual Render Mix `AudioPolicy` (`RULE_MATCH_UID` → Bluetooth + `excludeMixRule(UID)` → Phone Speaker) and automatic `AudioProductStrategy(MEDIA → Speaker)` + Bluetooth UID override fallback.
+- **Automatic Multi-Sound Protection & One-Tap Reset**: Automatically protects your chosen Bluetooth app from being paused by installed social/video apps while leaving phone calls untouched, with a one-tap **Restore Default Focus** reset.
+
 ## [1.0.2] - 2026-12-08
 
 ### Added

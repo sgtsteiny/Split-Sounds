@@ -7,13 +7,13 @@ interface ISplitRoutingUserService {
     void exit() = 1;
 
     /**
-     * Applies exclusive per-app audio routing policies for the given UIDs and output device IDs.
+     * Applies exclusive per-app audio routing policies for explicit UID/device pairs.
      * Returns "OK|<strategy>|<summary>" on success or "ERR|<diagnostic>" on failure.
      */
     String applySplitRoutes(in int[] uids, in int[] targetDeviceIds, in String[] labels) = 2;
 
     /**
-     * Unregisters any active AudioPolicy and clears UID device affinities.
+     * Unregisters any active AudioPolicy, removes strategy overrides, and clears UID device affinities.
      */
     String clearSplitRoutes() = 3;
 
@@ -31,4 +31,10 @@ interface ISplitRoutingUserService {
      * Returns a compact multi-line diagnostic summary from the privileged shell process.
      */
     String getDiagnosticSummary() = 6;
+
+    /**
+     * Samsung Separate App Sound model: routes ONLY btAppUid to btDeviceId,
+     * and forces ALL other phone media/audio to speakerDeviceId as if Bluetooth were not connected.
+     */
+    String applyExclusiveBluetoothSplit(int btAppUid, String btAppLabel, int btDeviceId, int speakerDeviceId) = 7;
 }

@@ -39,6 +39,8 @@ data class ShizukuEngineState(
     val isBinderAlive: Boolean = false,
     val hasPermission: Boolean = false,
     val isServiceBound: Boolean = false,
+    val activeBtAppPackage: String? = null,
+    val activeBtAppLabel: String? = null,
     val activeRoutePackages: Set<String> = emptySet(),
     val activeRouteSummary: String = "",
     val activeStrategyLabel: String = "",
@@ -84,7 +86,7 @@ class ShizukuRoutingManager(private val context: Context) {
                 current.copy(
                     isServiceBound = stub != null,
                     lastDiagnosticMessage = if (stub != null) {
-                        "Shizuku routing worker connected (ready for True Split)."
+                        "Shizuku routing worker connected (ready for Exclusive Split Audio)."
                     } else {
                         "Shizuku binder connected with null interface."
                     },
@@ -100,6 +102,8 @@ class ShizukuRoutingManager(private val context: Context) {
             _state.update { current ->
                 current.copy(
                     isServiceBound = false,
+                    activeBtAppPackage = null,
+                    activeBtAppLabel = null,
                     activeRoutePackages = emptySet(),
                     activeRouteSummary = "",
                     activeStrategyLabel = "",
@@ -127,6 +131,8 @@ class ShizukuRoutingManager(private val context: Context) {
             current.copy(
                 isBinderAlive = false,
                 isServiceBound = false,
+                activeBtAppPackage = null,
+                activeBtAppLabel = null,
                 activeRoutePackages = emptySet(),
                 activeRouteSummary = "",
                 activeStrategyLabel = "",
@@ -173,22 +179,23 @@ class ShizukuRoutingManager(private val context: Context) {
             !binderAlive && !installed -> ShizukuAvailability.NOT_INSTALLED
             !binderAlive -> ShizukuAvailability.NOT_RUNNING
             !granted -> ShizukuAvailability.NEEDS_PERMISSION
-            current.activeRoutePackages.isNotEmpty() && userService != null -> ShizukuAvailability.ACTIVE
+            (current.activeBtAppPackage != null || current.activeRoutePackages.isNotEmpty()) && userService != null ->
+                ShizukuAvailability.ACTIVE
             else -> ShizukuAvailability.READY
         }
 
         val diagnostic = when (nextAvailability) {
             ShizukuAvailability.NOT_INSTALLED ->
-                "Shizuku app not detected. Install Shizuku to unlock exclusive True Split routing."
+                "Shizuku not installed. On Pixel Android 16, install the latest Shizuku APK from GitHub Releases (not Google Play)."
             ShizukuAvailability.NOT_RUNNING ->
-                "Shizuku is installed but not running. Start Shizuku next time you have brief Wi-Fi or a USB cable."
+                "Shizuku is installed but not running. Start Shizuku via Wireless Debugging (any Wi-Fi) or USB cable."
             ShizukuAvailability.NEEDS_PERMISSION ->
-                "Shizuku is running! Tap Authorize to grant Split Sounds True Split audio routing."
+                "Shizuku is running! Tap Authorize to unlock Exclusive Bluetooth Split."
             ShizukuAvailability.READY ->
-                if (userService != null) "Shizuku ready • Exclusive AudioPolicy worker connected."
-                else "Shizuku ready • Tap Start True Split to activate exclusive routing."
+                if (userService != null) "Shizuku ready • Pick 1 Bluetooth app and enable Exclusive Split."
+                else "Shizuku ready • Tap Enable Split Audio to activate."
             ShizukuAvailability.ACTIVE ->
-                "True Split active (${current.activeStrategyLabel}): ${current.activeRouteSummary}"
+                "Exclusive Split active (${current.activeStrategyLabel}): ${current.activeRouteSummary}"
             ShizukuAvailability.ERROR -> current.lastDiagnosticMessage
         }
 
@@ -228,24 +235,27 @@ class ShizukuRoutingManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    suspend fun applyTrueSplit(
-        routes: List<ResolvedSplitRoute>,
+    /**
+     * Samsung Separate App Sound model:
+     * Routes ONLY the chosen app to the connected Bluetooth device and forces ALL other apps
+     * on the phone to play through Phone Speaker as if Bluetooth were not connected.
+     */
+    suspend fun applyExclusiveBluetoothSplit(
+        btAppPackage: String,
+        btAppLabel: String,
+        btAppUid: Int,
+        btDeviceId: Int,
+        speakerDeviceId: Int,
+        otherMediaPackagesToProtect: List<String>,
         autoApplyMultiSound: Boolean,
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (routes.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Add and enable at least one app route first."))
-        }
         val service = getOrBindService()
             ?: return@withContext Result.failure(
-                IllegalStateException("Shizuku routing worker is unavailable. Make sure Shizuku is running and authorized."),
+                IllegalStateException("Shizuku routing worker unavailable. Make sure Shizuku is running and authorized."),
             )
 
-        val uids = routes.map { it.uid }.toIntArray()
-        val deviceIds = routes.map { it.targetDeviceId }.toIntArray()
-        val labels = routes.map { it.appLabel }.toTypedArray()
-
         val rawResponse = runCatching {
-            service.applySplitRoutes(uids, deviceIds, labels)
+            service.applyExclusiveBluetoothSplit(btAppUid, btAppLabel, btDeviceId, speakerDeviceId)
         }.getOrElse { e ->
             return@withContext Result.failure(
                 IllegalStateException("Shizuku IPC failed: ${e.localizedMessage ?: "disconnected"}"),
@@ -254,35 +264,43 @@ class ShizukuRoutingManager(private val context: Context) {
 
         if (rawResponse.startsWith("OK|")) {
             val parts = rawResponse.split("|", limit = 3)
-            val strategy = parts.getOrElse(1) { "AudioPolicy" }
-            val summary = parts.getOrElse(2) { "${routes.size} app(s) split" }
+            val strategy = parts.getOrElse(1) { "Exclusive Split" }
+            val summary = parts.getOrElse(2) { "$btAppLabel → Connected BT • Others → Speaker" }
 
             val ignoredNow = _state.value.multiSoundIgnoredPackages.toMutableSet()
             if (autoApplyMultiSound) {
-                routes.forEach { route ->
-                    val focusRes = runCatching { service.setMultiSoundIgnore(route.packageName, true) }.getOrNull()
-                    if (focusRes != null && focusRes.startsWith("OK|")) {
-                        ignoredNow.add(route.packageName)
+                // Keep the chosen Bluetooth app able to play normally, and stop other media/social apps from pausing it
+                otherMediaPackagesToProtect
+                    .filter { it != btAppPackage && it != context.packageName }
+                    .distinct()
+                    .forEach { pkg ->
+                        val res = runCatching { service.setMultiSoundIgnore(pkg, true) }.getOrNull()
+                        if (res != null && res.startsWith("OK|")) {
+                            ignoredNow.add(pkg)
+                        }
                     }
-                }
             }
 
             _state.update {
                 it.copy(
                     availability = ShizukuAvailability.ACTIVE,
-                    activeRoutePackages = routes.map { r -> r.packageName }.toSet(),
+                    activeBtAppPackage = btAppPackage,
+                    activeBtAppLabel = btAppLabel,
+                    activeRoutePackages = setOf(btAppPackage),
                     activeRouteSummary = summary,
                     activeStrategyLabel = strategy,
                     multiSoundIgnoredPackages = ignoredNow,
-                    lastDiagnosticMessage = "True Split active ($strategy): $summary",
+                    lastDiagnosticMessage = "Exclusive Split active ($strategy): $summary",
                 )
             }
-            Result.success("True Split active ($strategy): $summary")
+            Result.success(summary)
         } else {
             val errDetail = rawResponse.removePrefix("ERR|").ifBlank { "Android rejected AudioPolicy registration." }
             _state.update {
                 it.copy(
                     availability = ShizukuAvailability.ERROR,
+                    activeBtAppPackage = null,
+                    activeBtAppLabel = null,
                     activeRoutePackages = emptySet(),
                     activeRouteSummary = "",
                     activeStrategyLabel = "",
@@ -305,13 +323,15 @@ class ShizukuRoutingManager(private val context: Context) {
                     current.isBinderAlive,
                     current.hasPermission,
                 ),
+                activeBtAppPackage = null,
+                activeBtAppLabel = null,
                 activeRoutePackages = emptySet(),
                 activeRouteSummary = "",
                 activeStrategyLabel = "",
-                lastDiagnosticMessage = "True Split stopped. All apps returned to default Pixel routing.",
+                lastDiagnosticMessage = "Split Audio stopped. All apps returned to normal Pixel Bluetooth routing.",
             )
         }
-        Result.success("True Split stopped")
+        Result.success("Split Audio stopped")
     }
 
     suspend fun setMultiSoundIgnore(packageName: String, ignore: Boolean): Result<String> =
@@ -336,13 +356,32 @@ class ShizukuRoutingManager(private val context: Context) {
                     )
                 }
                 Result.success(
-                    if (ignore) "Multi-Sound enabled for $packageName (force-stop & reopen app once)"
+                    if (ignore) "Multi-Sound enabled for $packageName (reopen app once if already playing)"
                     else "Default Audio Focus restored for $packageName",
                 )
             } else {
                 Result.failure(IllegalStateException(response.removePrefix("ERR|")))
             }
         }
+
+    suspend fun restoreAllMultiSoundFocus(packages: List<String>): Result<String> = withContext(Dispatchers.IO) {
+        val service = getOrBindService()
+            ?: return@withContext Result.failure(
+                IllegalStateException("Start and authorize Shizuku first to restore Audio Focus."),
+            )
+        var restored = 0
+        packages.distinct().forEach { pkg ->
+            val res = runCatching { service.setMultiSoundIgnore(pkg, false) }.getOrNull()
+            if (res != null && res.startsWith("OK|")) restored++
+        }
+        _state.update {
+            it.copy(
+                multiSoundIgnoredPackages = emptySet(),
+                lastDiagnosticMessage = "Restored default Audio Focus for $restored app(s).",
+            )
+        }
+        Result.success("Restored default Audio Focus for $restored app(s)")
+    }
 
     suspend fun refreshMultiSoundStates(packageNames: List<String>) = withContext(Dispatchers.IO) {
         val service = userService ?: return@withContext
@@ -443,7 +482,7 @@ class ShizukuRoutingManager(private val context: Context) {
 
     companion object {
         const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
-        const val SHIZUKU_PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"
+        // Official GitHub Releases (v13.6.0+ works on Android 16; Google Play build is outdated and blocked on Pixel Android 16)
         const val SHIZUKU_GITHUB_URL = "https://github.com/RikkaApps/Shizuku/releases"
         const val SHIZUKU_USB_START_CMD = "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
         private const val SHIZUKU_PERMISSION_REQUEST_CODE = 4201
