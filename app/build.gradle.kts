@@ -17,7 +17,7 @@ android {
     minSdk = 24
     targetSdk = 36
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -142,3 +142,23 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
+
+val copyDebugApkToRoot = tasks.register("copyDebugApkToRoot") {
+  val appVersionName = android.defaultConfig.versionName ?: "1.0.0"
+  val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+  val destApk = rootProject.layout.projectDirectory.file("SplitSounds-v${appVersionName}.apk")
+  inputs.file(sourceApk)
+  outputs.file(destApk)
+  mustRunAfter("packageDebug", "createDebugApkListingFileRedirect")
+  doLast {
+    val src = sourceApk.get().asFile
+    if (src.exists()) {
+      src.copyTo(destApk.asFile, overwrite = true)
+    }
+  }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy(copyDebugApkToRoot)
+}
+
