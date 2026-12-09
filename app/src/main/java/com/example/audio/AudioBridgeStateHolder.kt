@@ -21,6 +21,8 @@ object AudioBridgeStateHolder {
         targetDeviceId: Int?,
         targetDeviceName: String,
         sourceAppLabel: String,
+        sourcePackageName: String? = null,
+        isUidIsolated: Boolean = false,
     ) {
         _state.update {
             it.copy(
@@ -28,6 +30,8 @@ object AudioBridgeStateHolder {
                 targetDeviceId = targetDeviceId,
                 targetDeviceName = targetDeviceName,
                 sourceAppLabel = sourceAppLabel,
+                sourcePackageName = sourcePackageName,
+                isUidIsolated = isUidIsolated,
                 errorMessage = null,
             )
         }
@@ -37,6 +41,7 @@ object AudioBridgeStateHolder {
         _state.update {
             it.copy(
                 isRunning = false,
+                isUidIsolated = false,
                 liveAudioLevel = 0f,
                 errorMessage = errorMessage,
             )

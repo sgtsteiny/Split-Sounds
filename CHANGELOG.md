@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
+### Fixed
+- **Zero-Echo Audio Capture Bridge**: Fixed the self-capture feedback echo loop by blocking playback capture of Split Sounds' own audio (`allowAudioPlaybackCapture="false"` + `ALLOW_CAPTURE_BY_NONE`), adding strict UID isolation (`addMatchingUid` for saved app routes and `excludeUid` for general capture), and switching the Bridge `AudioTrack` to low-latency mode with tighter stereo PCM buffers.
+
+### Changed
+- **Simplified Routing Targets**: Routing rules now target **Connected Bluetooth** (dynamically resolving to whichever Bluetooth audio device is currently connected) or **Phone Speaker** instead of individual paired Bluetooth device names.
+
 ### Added
+- **Multi-Sound Focus Setup Helper**: Added an in-app no-root Wireless Debugging / Shizuku guide and one-tap copyable `cmd appops set <pkg> TAKE_AUDIO_FOCUS ignore` (and reset) commands in the Routing tab so apps like TikTok stop pausing Spotify.
 - **Automated Signed Release Workflow**: GitHub Actions pipeline (`.github/workflows/release.yml`) triggered by either a manual **Run workflow** button or `v*` version tags to build, sign via encrypted GitHub Secrets, and publish release APKs to GitHub Releases.
 - **Phone-Friendly Keystore Helper**: Added `scripts/generate-release-key.sh` for one-time private release key generation in GitHub Codespaces with temporary files isolated in `/tmp/`.
 

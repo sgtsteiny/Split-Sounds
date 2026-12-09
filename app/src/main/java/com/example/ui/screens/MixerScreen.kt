@@ -160,13 +160,17 @@ fun MixerScreen(
                             }
                             Column {
                                 Text(
-                                    text = if (bridgeState.isRunning) "Audio Bridge Live" else "Audio Capture Bridge",
+                                    text = if (bridgeState.isRunning) {
+                                        if (bridgeState.isUidIsolated) "Bridge Live • Single-App UID" else "Audio Bridge Live"
+                                    } else {
+                                        "Audio Capture Bridge"
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     text = if (bridgeState.isRunning) {
-                                        "${bridgeState.sourceAppLabel} → ${bridgeState.targetDeviceName}"
+                                        "${bridgeState.sourceAppLabel} → ${bridgeState.targetDeviceName} (copy mirror)"
                                     } else {
                                         "Target: ${bridgeState.targetDeviceName} • $activeCount active stream${if (activeCount == 1) "" else "s"}"
                                     },

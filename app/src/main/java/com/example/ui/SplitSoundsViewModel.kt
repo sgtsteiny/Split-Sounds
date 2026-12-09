@@ -67,6 +67,8 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
     private val _pendingBridgeSourceLabel = MutableStateFlow("Captured App Audio")
     val pendingBridgeSourceLabel: StateFlow<String> = _pendingBridgeSourceLabel.asStateFlow()
 
+    private val _pendingBridgeSourcePackage = MutableStateFlow<String?>(null)
+
     init {
         refreshPermissions()
         viewModelScope.launch(Dispatchers.IO) {
@@ -136,17 +138,45 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun prepareBridgeStart(sourceAppLabel: String, preferredDeviceName: String? = null) {
+    /**
+     * Prepares target sink and source app metadata before requesting MediaProjection consent.
+     * Returns false if the user requested Connected Bluetooth when no Bluetooth audio output is connected.
+     */
+    fun prepareBridgeStart(
+        sourceAppLabel: String,
+        sourcePackageName: String? = null,
+        preferredDeviceName: String? = null,
+    ): Boolean {
+        audioController.refreshOutputDevices()
         _pendingBridgeSourceLabel.value = sourceAppLabel
+        _pendingBridgeSourcePackage.value = sourcePackageName
+
         if (!preferredDeviceName.isNullOrBlank()) {
-            val match = outputDevices.value.firstOrNull {
-                it.name.equals(preferredDeviceName, ignoreCase = true) ||
-                    (preferredDeviceName.equals("Bluetooth", ignoreCase = true) && it.isBluetooth)
+            val wantsConnectedBluetooth = preferredDeviceName.equals(TARGET_CONNECTED_BLUETOOTH, ignoreCase = true) ||
+                preferredDeviceName.equals("Bluetooth", ignoreCase = true) ||
+                preferredDeviceName.equals("Any Connected Bluetooth", ignoreCase = true)
+
+            val wantsPhoneSpeaker = preferredDeviceName.equals(TARGET_PHONE_SPEAKER, ignoreCase = true)
+
+            val match = when {
+                wantsConnectedBluetooth -> outputDevices.value.firstOrNull { it.isBluetooth }
+                wantsPhoneSpeaker -> outputDevices.value.firstOrNull {
+                    it.type == com.example.audio.AudioOutputType.BUILTIN_SPEAKER
+                }
+                else -> outputDevices.value.firstOrNull {
+                    it.name.equals(preferredDeviceName, ignoreCase = true)
+                }
+            }
+
+            if (wantsConnectedBluetooth && match == null) {
+                postMessage("Connect a Bluetooth audio device first to route $sourceAppLabel to Connected Bluetooth.")
+                return false
             }
             if (match != null) {
                 audioController.selectBridgeTargetDevice(match.id)
             }
         }
+        return true
     }
 
     fun startBridgeWithProjection(resultCode: Int, projectionData: Intent) {
@@ -154,7 +184,7 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
             ?: outputDevices.value.firstOrNull { it.isBridgeTarget }?.id
             ?: outputDevices.value.firstOrNull()?.id
         val currentTargetName = bridgeState.value.targetDeviceName.ifBlank {
-            outputDevices.value.firstOrNull { it.id == currentTargetId }?.name ?: "Phone Speaker"
+            outputDevices.value.firstOrNull { it.id == currentTargetId }?.name ?: TARGET_PHONE_SPEAKER
         }
         val startIntent = AudioBridgeService.createStartIntent(
             context = app,
@@ -163,13 +193,15 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
             targetDeviceId = currentTargetId,
             targetDeviceName = currentTargetName,
             sourceAppLabel = _pendingBridgeSourceLabel.value,
+            sourcePackageName = _pendingBridgeSourcePackage.value,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             app.startForegroundService(startIntent)
         } else {
             app.startService(startIntent)
         }
-        postMessage("Audio Bridge routing to $currentTargetName")
+        val suffix = if (_pendingBridgeSourcePackage.value != null) " (UID isolated)" else ""
+        postMessage("Audio Bridge routing to $currentTargetName$suffix")
     }
 
     fun stopBridge() {
@@ -323,5 +355,10 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    companion object {
+        const val TARGET_CONNECTED_BLUETOOTH = "Connected Bluetooth"
+        const val TARGET_PHONE_SPEAKER = "Phone Speaker"
     }
 }

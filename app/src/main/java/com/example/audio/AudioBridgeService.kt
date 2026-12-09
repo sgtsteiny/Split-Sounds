@@ -25,6 +25,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -84,13 +85,21 @@ class AudioBridgeService : Service() {
                 val targetDeviceId = intent.getIntExtra(EXTRA_TARGET_DEVICE_ID, -1).takeIf { it >= 0 }
                 val targetDeviceName = intent.getStringExtra(EXTRA_TARGET_DEVICE_NAME) ?: "Phone Speaker"
                 val sourceAppLabel = intent.getStringExtra(EXTRA_SOURCE_APP_LABEL) ?: "Captured App Audio"
+                val sourcePackageName = intent.getStringExtra(EXTRA_SOURCE_PACKAGE_NAME)?.takeIf { it.isNotBlank() }
 
                 if (resultCode != Activity.RESULT_OK || data == null) {
                     AudioBridgeStateHolder.setStopped("Capture permission was cancelled.")
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startBridgeInternal(resultCode, data, targetDeviceId, targetDeviceName, sourceAppLabel)
+                startBridgeInternal(
+                    resultCode = resultCode,
+                    projectionData = data,
+                    targetDeviceId = targetDeviceId,
+                    targetDeviceName = targetDeviceName,
+                    sourceAppLabel = sourceAppLabel,
+                    sourcePackageName = sourcePackageName,
+                )
                 return START_STICKY
             }
         }
@@ -104,6 +113,7 @@ class AudioBridgeService : Service() {
         targetDeviceId: Int?,
         targetDeviceName: String,
         sourceAppLabel: String,
+        sourcePackageName: String?,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             AudioBridgeStateHolder.setStopped("Audio Playback Capture requires Android 10 or higher.")
@@ -140,11 +150,27 @@ class AudioBridgeService : Service() {
             mediaProjection = projection
             projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
-            val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+            val myUid = Process.myUid()
+            val resolvedAppUid = sourcePackageName?.let { pkg ->
+                runCatching { packageManager.getApplicationInfo(pkg, 0).uid }
+                    .getOrNull()
+                    ?.takeIf { it > 0 && it != myUid }
+            }
+
+            val captureConfigBuilder = AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
+
+            // Android disallows calling addMatchingUid and excludeUid together on the same builder.
+            // When routing a specific saved app, isolate strictly to that app's UID (which already excludes us).
+            // Otherwise, explicitly exclude Split Sounds' own UID to prevent self-capture echo loops.
+            if (resolvedAppUid != null) {
+                captureConfigBuilder.addMatchingUid(resolvedAppUid)
+            } else {
+                captureConfigBuilder.excludeUid(myUid)
+            }
+            val captureConfig = captureConfigBuilder.build()
 
             val sampleRate = 48_000
             val audioFormat = AudioFormat.Builder()
@@ -157,11 +183,11 @@ class AudioBridgeService : Service() {
                 sampleRate,
                 AudioFormat.CHANNEL_IN_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(4096)
+            ).coerceAtLeast(2048)
 
             val record = AudioRecord.Builder()
                 .setAudioFormat(audioFormat)
-                .setBufferSizeInBytes(minRecordBuf * 2)
+                .setBufferSizeInBytes(minRecordBuf)
                 .setAudioPlaybackCaptureConfig(captureConfig)
                 .build()
 
@@ -169,15 +195,16 @@ class AudioBridgeService : Service() {
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(4096)
+            ).coerceAtLeast(2048)
+
+            val trackAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+                .build()
 
             val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
+                .setAudioAttributes(trackAttributes)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -185,7 +212,8 @@ class AudioBridgeService : Service() {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                         .build(),
                 )
-                .setBufferSizeInBytes(minTrackBuf * 2)
+                .setBufferSizeInBytes(minTrackBuf)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
@@ -206,11 +234,13 @@ class AudioBridgeService : Service() {
                 targetDeviceId = targetDeviceId,
                 targetDeviceName = targetDeviceName,
                 sourceAppLabel = sourceAppLabel,
+                sourcePackageName = sourcePackageName,
+                isUidIsolated = resolvedAppUid != null,
             )
             requestTileRefresh()
 
             captureJob = serviceScope.launch {
-                val frameSize = 1024
+                val frameSize = 512
                 val buffer = ShortArray(frameSize)
                 var meterCounter = 0
                 while (isActive) {
@@ -228,7 +258,7 @@ class AudioBridgeService : Service() {
                         }
                         track.write(buffer, 0, read)
                         meterCounter++
-                        if (meterCounter >= 3) {
+                        if (meterCounter >= 6) {
                             meterCounter = 0
                             val rms = sqrt(sumSquares / read.toDouble()).toFloat()
                             AudioBridgeStateHolder.updateLiveAudioLevel((rms * 3.2f).coerceIn(0f, 1f))
@@ -369,6 +399,7 @@ class AudioBridgeService : Service() {
         const val EXTRA_TARGET_DEVICE_ID = "extra_target_device_id"
         const val EXTRA_TARGET_DEVICE_NAME = "extra_target_device_name"
         const val EXTRA_SOURCE_APP_LABEL = "extra_source_app_label"
+        const val EXTRA_SOURCE_PACKAGE_NAME = "extra_source_package_name"
 
         fun createStartIntent(
             context: Context,
@@ -377,6 +408,7 @@ class AudioBridgeService : Service() {
             targetDeviceId: Int?,
             targetDeviceName: String,
             sourceAppLabel: String,
+            sourcePackageName: String? = null,
         ): Intent = Intent(context, AudioBridgeService::class.java).apply {
             action = ACTION_START
             putExtra(EXTRA_RESULT_CODE, resultCode)
@@ -384,6 +416,9 @@ class AudioBridgeService : Service() {
             putExtra(EXTRA_TARGET_DEVICE_ID, targetDeviceId ?: -1)
             putExtra(EXTRA_TARGET_DEVICE_NAME, targetDeviceName)
             putExtra(EXTRA_SOURCE_APP_LABEL, sourceAppLabel)
+            if (!sourcePackageName.isNullOrBlank()) {
+                putExtra(EXTRA_SOURCE_PACKAGE_NAME, sourcePackageName)
+            }
         }
 
         fun createStopIntent(context: Context): Intent =

@@ -119,6 +119,8 @@ data class BridgeSessionState(
     val targetDeviceId: Int? = null,
     val targetDeviceName: String = "Phone Speaker",
     val sourceAppLabel: String = "Captured App Audio",
+    val sourcePackageName: String? = null,
+    val isUidIsolated: Boolean = false,
     val gainPercent: Int = 100,
     val liveAudioLevel: Float = 0f,
     val errorMessage: String? = null,

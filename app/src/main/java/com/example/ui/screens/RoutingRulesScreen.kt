@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,27 +21,37 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,6 +68,7 @@ import com.example.audio.AudioOutputDevice
 import com.example.audio.BridgeSessionState
 import com.example.audio.InstalledAudioApp
 import com.example.data.local.AppRouteRuleEntity
+import com.example.ui.SplitSoundsViewModel
 import kotlin.math.roundToInt
 
 @Composable
@@ -71,9 +83,17 @@ fun RoutingRulesScreen(
     onLaunchBridgeForRule: (AppRouteRuleEntity) -> Unit,
     onOpenTargetApp: (String) -> Unit,
     onRefreshApps: () -> Unit,
+    onCopyCommand: (String, String) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var multiSoundRuleTarget by remember { mutableStateOf<AppRouteRuleEntity?>(null) }
+    var showMultiSoundSheet by remember { mutableStateOf(false) }
+
+    val connectedBluetooth = remember(outputDevices) {
+        outputDevices.firstOrNull { it.isBluetooth }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -100,15 +120,72 @@ fun RoutingRulesScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "How Separate App Sound works on Pixel",
+                            text = "Single-App UID Capture & Pixel Routing",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                         Text(
-                            text = "Save your favorite app-to-device pairs below. Tapping Route launches Android's Audio Playback Capture Bridge aimed directly at that Bluetooth device or phone speaker with its own volume slider.",
+                            text = "Choose Connected Bluetooth or Phone Speaker per app. Split Sounds isolates capture strictly to that app's UID with zero self-echo. Note: on unrooted Pixels, Android copies the stream to the secondary output without detaching its primary Bluetooth stream.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
                         )
+                    }
+                }
+            }
+        }
+
+        // Multi-Sound Focus Setup Card (No-Root Wireless Debugging / Shizuku Helper)
+        item(key = "multi_sound_card") {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("multi_sound_setup_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Multi-Sound simultaneous playback",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Multi-Sound: Stop Apps Pausing Spotify",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Text(
+                                text = "Allow TikTok & Spotify to play simultaneously using no-root Pixel Wireless Debugging (Shizuku/ADB).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            multiSoundRuleTarget = null
+                            showMultiSoundSheet = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_multi_sound_setup_button"),
+                    ) {
+                        Icon(Icons.Rounded.DeveloperMode, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Multi-Sound Setup & Commands")
                     }
                 }
             }
@@ -169,7 +246,7 @@ fun RoutingRulesScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "Pair Spotify, YouTube Music, or Podcasts with a Bluetooth speaker or your phone speaker for one-tap capture bridging.",
+                            text = "Assign Spotify, TikTok, YouTube, or Podcasts to Connected Bluetooth or Phone Speaker for isolated single-app capture.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -179,7 +256,21 @@ fun RoutingRulesScreen(
         } else {
             items(rules, key = { it.id }) { rule ->
                 val isActiveBridge = bridgeState.isRunning &&
-                    bridgeState.sourceAppLabel.equals(rule.appLabel, ignoreCase = true)
+                    (bridgeState.sourcePackageName == rule.packageName ||
+                        bridgeState.sourceAppLabel.equals(rule.appLabel, ignoreCase = true))
+
+                val isBtRule = rule.targetDeviceName.equals(SplitSoundsViewModel.TARGET_CONNECTED_BLUETOOTH, ignoreCase = true) ||
+                    rule.targetDeviceType.contains("Bluetooth", ignoreCase = true)
+
+                val resolvedTargetLabel = if (isBtRule) {
+                    if (connectedBluetooth != null) {
+                        "Connected Bluetooth (${connectedBluetooth.name})"
+                    } else {
+                        "Connected Bluetooth (none connected)"
+                    }
+                } else {
+                    SplitSoundsViewModel.TARGET_PHONE_SPEAKER
+                }
 
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -204,16 +295,36 @@ fun RoutingRulesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = rule.appLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isActiveBridge && bridgeState.isUidIsolated) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = "UID ISOLATED",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = rule.appLabel,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "→ ${rule.targetDeviceName} • Target Gain ${rule.targetVolumePercent}%",
+                                    text = "→ $resolvedTargetLabel • Gain ${rule.targetVolumePercent}%",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Switch(
@@ -244,6 +355,20 @@ fun RoutingRulesScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (isActiveBridge) "Routing Active" else "Route Audio")
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    multiSoundRuleTarget = rule
+                                    showMultiSoundSheet = true
+                                },
+                                modifier = Modifier.testTag("multi_sound_rule_${rule.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = "Multi-Sound command for ${rule.appLabel}",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
 
                             IconButton(
@@ -278,7 +403,7 @@ fun RoutingRulesScreen(
     if (showAddDialog) {
         AddAppRouteDialog(
             installedApps = installedApps,
-            outputDevices = outputDevices,
+            connectedBluetoothName = connectedBluetooth?.name,
             onDismiss = { showAddDialog = false },
             onConfirm = { appItem, targetName, targetType, gain ->
                 onAddRule(appItem, targetName, targetType, gain)
@@ -286,31 +411,28 @@ fun RoutingRulesScreen(
             },
         )
     }
+
+    if (showMultiSoundSheet) {
+        MultiSoundSetupSheet(
+            focusedRule = multiSoundRuleTarget,
+            allRules = rules,
+            onDismiss = { showMultiSoundSheet = false },
+            onCopyCommand = onCopyCommand,
+            onOpenDeveloperOptions = onOpenDeveloperOptions,
+        )
+    }
 }
 
 @Composable
 private fun AddAppRouteDialog(
     installedApps: List<InstalledAudioApp>,
-    outputDevices: List<AudioOutputDevice>,
+    connectedBluetoothName: String?,
     onDismiss: () -> Unit,
     onConfirm: (InstalledAudioApp, String, String, Int) -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedApp by remember { mutableStateOf<InstalledAudioApp?>(installedApps.firstOrNull()) }
-    var selectedDeviceName by remember {
-        mutableStateOf(
-            outputDevices.firstOrNull { it.isBluetooth }?.name
-                ?: outputDevices.firstOrNull()?.name
-                ?: "Bluetooth",
-        )
-    }
-    var selectedDeviceType by remember {
-        mutableStateOf(
-            outputDevices.firstOrNull { it.isBluetooth }?.type?.label
-                ?: outputDevices.firstOrNull()?.type?.label
-                ?: "Bluetooth Media",
-        )
-    }
+    var useConnectedBluetooth by remember { mutableStateOf(true) }
     var targetVolume by remember { mutableFloatStateOf(85f) }
 
     val filteredApps = remember(installedApps, searchQuery) {
@@ -321,17 +443,6 @@ private fun AddAppRouteDialog(
         }
     }
 
-    val deviceOptions = remember(outputDevices) {
-        val list = outputDevices.map { it.name to it.type.label }.toMutableList()
-        if (list.none { it.first.equals("Phone Speaker", ignoreCase = true) }) {
-            list.add("Phone Speaker" to "Phone Speaker")
-        }
-        if (list.none { it.second.contains("Bluetooth", ignoreCase = true) }) {
-            list.add("Any Connected Bluetooth" to "Bluetooth Media")
-        }
-        list.distinctBy { it.first }
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add App Route") },
@@ -340,7 +451,7 @@ private fun AddAppRouteDialog(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search Spotify, YouTube, Podcasts...") },
+                    placeholder = { Text("Search Spotify, TikTok, YouTube...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -401,31 +512,59 @@ private fun AddAppRouteDialog(
                 }
 
                 Text(
-                    text = "Preferred Output Device",
+                    text = "Route Audio Destination",
                     style = MaterialTheme.typography.labelLarge,
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    deviceOptions.take(3).forEach { (name, typeLabel) ->
-                        FilterChip(
-                            selected = selectedDeviceName == name,
-                            onClick = {
-                                selectedDeviceName = name
-                                selectedDeviceType = typeLabel
-                            },
-                            label = {
-                                Text(
-                                    text = name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
+                    FilterChip(
+                        selected = useConnectedBluetooth,
+                        onClick = { useConnectedBluetooth = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.BluetoothAudio,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text("Connected BT", maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("target_chip_connected_bt"),
+                    )
+                    FilterChip(
+                        selected = !useConnectedBluetooth,
+                        onClick = { useConnectedBluetooth = false },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Speaker,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text("Speaker", maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("target_chip_phone_speaker"),
+                    )
                 }
+
+                Text(
+                    text = if (useConnectedBluetooth) {
+                        if (connectedBluetoothName != null) {
+                            "Uses whichever Bluetooth device is connected (now: $connectedBluetoothName)."
+                        } else {
+                            "Dynamically routes to whichever Bluetooth device is connected when activated."
+                        }
+                    } else {
+                        "Routes captured app playback directly to your Pixel's built-in speaker."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 Column {
                     Row(
@@ -447,7 +586,13 @@ private fun AddAppRouteDialog(
             Button(
                 onClick = {
                     val chosen = selectedApp ?: return@Button
-                    onConfirm(chosen, selectedDeviceName, selectedDeviceType, targetVolume.roundToInt())
+                    val targetName = if (useConnectedBluetooth) {
+                        SplitSoundsViewModel.TARGET_CONNECTED_BLUETOOTH
+                    } else {
+                        SplitSoundsViewModel.TARGET_PHONE_SPEAKER
+                    }
+                    val targetType = if (useConnectedBluetooth) "Bluetooth" else "Phone Speaker"
+                    onConfirm(chosen, targetName, targetType, targetVolume.roundToInt())
                 },
                 enabled = selectedApp != null,
                 modifier = Modifier.testTag("confirm_add_route_button"),
@@ -461,4 +606,238 @@ private fun AddAppRouteDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MultiSoundSetupSheet(
+    focusedRule: AppRouteRuleEntity?,
+    allRules: List<AppRouteRuleEntity>,
+    onDismiss: () -> Unit,
+    onCopyCommand: (String, String) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val targetApps: List<Pair<String, String>> = remember(focusedRule, allRules) {
+        when {
+            focusedRule != null -> listOf(focusedRule.appLabel to focusedRule.packageName)
+            allRules.isNotEmpty() -> allRules.map { it.appLabel to it.packageName }.distinctBy { it.second }
+            else -> listOf(
+                "TikTok" to "com.zhiliaoapp.musically",
+                "Spotify" to "com.spotify.music",
+                "YouTube" to "com.google.android.youtube",
+            )
+        }
+    }
+
+    val batchIgnoreCmd = remember(targetApps) {
+        targetApps.joinToString("\n") { (_, pkg) -> "cmd appops set $pkg TAKE_AUDIO_FOCUS ignore" }
+    }
+    val batchRestoreCmd = remember(targetApps) {
+        targetApps.joinToString("\n") { (_, pkg) -> "cmd appops set $pkg TAKE_AUDIO_FOCUS allow" }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "ms_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Multi-Sound Focus Setup",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            text = "No-root Pixel Wireless Debugging / Shizuku",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    TextButton(onClick = onDismiss) { Text("Done") }
+                }
+            }
+
+            item(key = "ms_why") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Why does TikTok pause Spotify?",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "When TikTok plays a video, it requests Android Audio Focus, telling Spotify to pause. Setting TAKE_AUDIO_FOCUS to ignore for TikTok (or Spotify) lets both play simultaneously—and survives app restarts with no root required.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            item(key = "ms_commands") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (focusedRule != null) {
+                                "Commands for ${focusedRule.appLabel}"
+                            } else if (allRules.isNotEmpty()) {
+                                "Commands for Your Saved App Routes"
+                            } else {
+                                "Example Commands (TikTok / Spotify / YouTube)"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+
+                        targetApps.forEachIndexed { idx, (label, pkg) ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "$label ($pkg)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onCopyCommand(
+                                                "cmd appops set $pkg TAKE_AUDIO_FOCUS ignore",
+                                                "Copied Multi-Sound command for $label",
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Copy Enable")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onCopyCommand(
+                                                "cmd appops set $pkg TAKE_AUDIO_FOCUS allow",
+                                                "Copied restore command for $label",
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text("Copy Reset")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (targetApps.size > 1) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        onCopyCommand(batchIgnoreCmd, "Copied all Multi-Sound commands")
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("copy_all_multisound_button"),
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy All Enable")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onCopyCommand(batchRestoreCmd, "Copied all reset commands")
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Reset All")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "ms_steps") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "How to Run Directly on Your Pixel (No PC)",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "1. Open Developer Options below and enable Wireless debugging.\n" +
+                                "2. Pair once with Shizuku (Play Store) or aSh / Termux Wireless ADB right on your Pixel.\n" +
+                                "3. Open a shell (e.g. aShell or Termux via Shizuku) and paste the copied command.\n" +
+                                "4. Force-stop & reopen TikTok/Spotify once—both will now play at the same time!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        FilledTonalButton(
+                            onClick = onOpenDeveloperOptions,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_developer_options_button"),
+                        ) {
+                            Icon(Icons.Rounded.DeveloperMode, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Developer Options")
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(20.dp)) }
+        }
+    }
 }

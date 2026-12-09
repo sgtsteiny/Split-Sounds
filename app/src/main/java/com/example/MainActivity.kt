@@ -3,6 +3,8 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.app.StatusBarManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -134,6 +136,8 @@ class MainActivity : ComponentActivity() {
                     onOpenExternalUrl = { url -> openUrlInBrowser(url) },
                     onOpenAppSettings = { openAppInfoSettings() },
                     onOpenTargetApp = { pkg -> launchInstalledApp(pkg) },
+                    onCopyCommand = { text, toast -> copyToClipboard(text, toast) },
+                    onOpenDeveloperOptions = { openDeveloperOptions() },
                     onOpenTilePreview = {
                         startActivity(Intent(this, QuickMixerSheetActivity::class.java))
                     },
@@ -205,6 +209,21 @@ class MainActivity : ComponentActivity() {
             viewModel.postMessage("Could not launch selected app.")
         }
     }
+
+    private fun copyToClipboard(command: String, confirmation: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Split Sounds Command", command))
+        viewModel.postMessage(confirmation)
+    }
+
+    private fun openDeveloperOptions() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            viewModel.postMessage("Enable Developer Options in Settings → About phone → tap Build number 7 times.")
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -217,6 +236,8 @@ private fun SplitSoundsMainScreen(
     onOpenExternalUrl: (String) -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenTargetApp: (String) -> Unit,
+    onCopyCommand: (String, String) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
     onOpenTilePreview: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -280,8 +301,17 @@ private fun SplitSoundsMainScreen(
         }
     }
 
-    fun triggerBridgeStartFlow(sourceLabel: String, preferredDeviceName: String? = null) {
-        viewModel.prepareBridgeStart(sourceLabel, preferredDeviceName)
+    fun triggerBridgeStartFlow(
+        sourceLabel: String,
+        sourcePackageName: String? = null,
+        preferredDeviceName: String? = null,
+    ) {
+        val ready = viewModel.prepareBridgeStart(
+            sourceAppLabel = sourceLabel,
+            sourcePackageName = sourcePackageName,
+            preferredDeviceName = preferredDeviceName,
+        )
+        if (!ready) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             viewModel.postMessage("Audio Playback Capture Bridge requires Android 10 or newer.")
             return
@@ -478,11 +508,14 @@ private fun SplitSoundsMainScreen(
                                     viewModel.setBridgeGain(rule.targetVolumePercent)
                                     triggerBridgeStartFlow(
                                         sourceLabel = rule.appLabel,
+                                        sourcePackageName = rule.packageName,
                                         preferredDeviceName = rule.targetDeviceName,
                                     )
                                 },
                                 onOpenTargetApp = onOpenTargetApp,
                                 onRefreshApps = viewModel::refreshInstalledApps,
+                                onCopyCommand = onCopyCommand,
+                                onOpenDeveloperOptions = onOpenDeveloperOptions,
                             )
                         }
 
