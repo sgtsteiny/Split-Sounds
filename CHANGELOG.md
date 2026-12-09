@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Automated Signed Release Workflow**: GitHub Actions pipeline (`.github/workflows/release.yml`) triggered by either a manual **Run workflow** button or `v*` version tags to build, sign via encrypted GitHub Secrets, and publish release APKs to GitHub Releases.
 - **Phone-Friendly Keystore Helper**: Added `scripts/generate-release-key.sh` for one-time private release key generation in GitHub Codespaces with temporary files isolated in `/tmp/`.
 
+### Removed
+- Removed the root debug APK (`SplitSounds-v1.0.0.apk`) and automated debug copy task now that signed release APKs are published through GitHub Releases.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added
