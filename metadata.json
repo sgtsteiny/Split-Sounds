@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Split Sounds",
+  "description": "Pixel-native audio router, live stream mixer, Quick Settings tile panel, and Audio Playback Capture bridge for Bluetooth and phone speaker separation.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
