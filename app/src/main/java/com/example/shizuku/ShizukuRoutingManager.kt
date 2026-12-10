@@ -15,15 +15,19 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.service.quicksettings.TileService
 import com.example.BuildConfig
+import com.example.audio.CastVolumeController
 import com.example.tile.SplitSoundsTileService
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
@@ -85,6 +89,12 @@ class ShizukuRoutingManager(private val context: Context) {
 
     private val localPipeRunning = AtomicBoolean(false)
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val castVolumeController = CastVolumeController(context)
+
+    @Volatile
+    private var currentLoopbackGain: Float = 1.0f
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, SplitRoutingUserService::class.java.name),
@@ -119,6 +129,7 @@ class ShizukuRoutingManager(private val context: Context) {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            castVolumeController.stop()
             stopLocalPipePlayer()
             userService = null
             bindDeferred?.complete(null)
@@ -151,6 +162,7 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        castVolumeController.stop()
         stopLocalPipePlayer()
         userService = null
         _state.update { current ->
@@ -276,6 +288,7 @@ class ShizukuRoutingManager(private val context: Context) {
                 IllegalStateException("Shizuku routing worker unavailable. Make sure Shizuku is running and authorized."),
             )
 
+        castVolumeController.stop()
         stopLocalPipePlayer()
 
         val clientAppUid = context.applicationInfo.uid
@@ -354,6 +367,18 @@ class ShizukuRoutingManager(private val context: Context) {
                     }
             }
 
+            val castSliderTitle = if (strategy.contains("BT", ignoreCase = true)) {
+                "$btAppLabel (Bluetooth)"
+            } else {
+                "Phone Speaker"
+            }
+            castVolumeController.start(
+                title = castSliderTitle,
+                subtitle = "Split Sounds",
+            ) { gain ->
+                applyLiveLoopbackGain(gain)
+            }
+
             _state.update {
                 it.copy(
                     availability = ShizukuAvailability.ACTIVE,
@@ -388,6 +413,7 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     suspend fun clearTrueSplit(): Result<String> = withContext(Dispatchers.IO) {
+        castVolumeController.stop()
         stopLocalPipePlayer()
         val service = userService
         if (service != null) {
@@ -482,6 +508,9 @@ class ShizukuRoutingManager(private val context: Context) {
             if (localPipeRunning.get()) {
                 appendLine("Local Pipe Playback: active (${localPipeThread?.isAlive == true})")
             }
+            if (castVolumeController.isActive) {
+                appendLine("Cast Slider Volume: ${castVolumeController.currentStep}/${CastVolumeController.MAX_STEPS}")
+            }
         }
         if (service == null) {
             localSummary + "Status: ${_state.value.lastDiagnosticMessage}"
@@ -492,6 +521,7 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     fun release() {
+        castVolumeController.stop()
         stopLocalPipePlayer()
         runCatching { userService?.clearSplitRoutes() }
         runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) }
@@ -499,6 +529,21 @@ class ShizukuRoutingManager(private val context: Context) {
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
         userService = null
+    }
+
+    private fun applyLiveLoopbackGain(gain: Float) {
+        val clamped = gain.coerceIn(0f, 1f)
+        currentLoopbackGain = clamped
+        val localTrack = localPipeAudioTrack
+        if (localTrack != null) {
+            runCatching { localTrack.setVolume(clamped) }
+        }
+        val remoteService = userService
+        if (remoteService != null) {
+            ioScope.launch {
+                runCatching { remoteService.setLoopbackVolume(clamped) }
+            }
+        }
     }
 
     private fun startLocalPipePlayer(
@@ -566,6 +611,7 @@ class ShizukuRoutingManager(private val context: Context) {
             return false to "setPreferredDevice failed"
         }
 
+        runCatching { audioTrack.setVolume(currentLoopbackGain) }
         runCatching { audioTrack.play() }.onFailure { e ->
             runCatching { audioTrack.release() }
             return false to (e.message ?: e.javaClass.simpleName)

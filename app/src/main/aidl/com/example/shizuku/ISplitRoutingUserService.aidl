@@ -50,4 +50,9 @@ interface ISplitRoutingUserService {
         int clientAppUid,
         in ParcelFileDescriptor pcmPipeWriteFd
     ) = 7;
+
+    /**
+     * Adjusts live playback gain (0.0f..1.0f) on the active Shizuku loopback AudioTrack.
+     */
+    void setLoopbackVolume(float gain) = 8;
 }

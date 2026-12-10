@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-09
+
+### Added
+- **Pixel System Cast Slider for Bluetooth Volume**: Registers an active platform remote `MediaSession` (`VolumeProvider`, 25 smooth logarithmic steps) while Split Audio is On so you can independently adjust your chosen Bluetooth app's volume directly from the Pixel system volume panel's Cast slider, cleanly disappearing when Split Audio is turned Off.
+
+### Changed
+- **Media Slider Linked to Phone Speaker**: Promoted **Speaker Default Strategy + Single-UID Bluetooth Loopback** to primary routing so all non-selected apps play natively on Phone Speaker and respond directly to Android's native **Media** volume slider and physical volume keys.
+
 ## [1.0.7] - 2026-12-09
 
 ### Fixed

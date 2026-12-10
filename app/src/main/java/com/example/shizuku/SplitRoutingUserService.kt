@@ -27,12 +27,12 @@ import kotlin.system.exitProcess
 /**
  * Privileged Shizuku UserService running under com.android.shell (UID 2000) without root.
  * Implements 3-tier Samsung-style "One Bluetooth App + Phone Speaker Default" separation:
- *  - Tier 1 (Primary): Exclusive Pure-Loopback Detach (ROUTE_FLAG_LOOP_BACK only, 48kHz stereo -> Phone Speaker)
- *    Chosen BT app UID is excluded so it plays 100% natively on Bluetooth with zero added latency;
- *    all other apps are detached from Bluetooth (zero bleed) and routed to Phone Speaker either
- *    directly via shell-attributed AudioTrack (Path A) or via kernel PCM pipe to Split Sounds'
- *    native AudioTrack (Path B).
- *  - Tier 2 (Fallback): Speaker Default Strategy (setPreferredDeviceForStrategy) + Single-UID BT Loopback
+ *  - Tier 1 (Primary): Speaker Default Strategy (setPreferredDeviceForStrategy -> Phone Speaker)
+ *    + Single-UID BT Loopback (48kHz stereo -> Connected Bluetooth).
+ *    All other apps play 100% natively on Phone Speaker so Android's Media slider controls Phone
+ *    Speaker volume, while the chosen BT app streams through our Bluetooth loopback AudioTrack
+ *    whose gain is controlled live by the Pixel system Cast slider.
+ *  - Tier 2 (Fallback): Exclusive Pure-Loopback Detach (ROUTE_FLAG_LOOP_BACK -> Phone Speaker)
  *  - Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy (ROUTE_FLAG_RENDER)
  */
 @Keep
@@ -81,6 +81,9 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
     @Volatile
     private var lastAttemptTrace: String = ""
+
+    @Volatile
+    private var currentLoopbackGain: Float = 1.0f
 
     @Keep
     constructor() {
@@ -145,52 +148,9 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 if (clientAppUid > 0) add(clientAppUid)
             }.distinct()
 
-            // Tier 1a: Exclusive Pure-Loopback Detach (Media + Social + Games + Notifications, 48kHz stereo) -> Phone Speaker
-            val tier1Full = tryStartExclusiveSpeakerLoopback(
-                context = ctx,
-                audioManager = audioManager,
-                looper = looper,
-                excludedUids = excludedUids,
-                speakerDevice = speakerDevice,
-                usages = FULL_SPEAKER_USAGES,
-                pcmPipeWriteFd = pcmPipeWriteFd,
-            )
-            if (tier1Full.success) {
-                activeStrategy = if (tier1Full.usedPipe) "Exclusive Loopback (Pipe)" else "Exclusive Loopback"
-                activeSummary = "$appName → $btName • All other audio → Phone Speaker"
-                lastAttemptTrace = "Tier1(Full): ${tier1Full.detail}"
-                return if (tier1Full.usedPipe) {
-                    "OK_PIPE|${tier1Full.targetDeviceId}|$activeStrategy|$activeSummary"
-                } else {
-                    "OK|$activeStrategy|$activeSummary"
-                }
-            }
-            traceLines.add("T1-Full: ${tier1Full.detail}")
-
-            // Tier 1b: Core Media/Game/Unknown Loopback (48kHz stereo) -> Phone Speaker
-            val tier1Core = tryStartExclusiveSpeakerLoopback(
-                context = ctx,
-                audioManager = audioManager,
-                looper = looper,
-                excludedUids = excludedUids,
-                speakerDevice = speakerDevice,
-                usages = CORE_MEDIA_USAGES,
-                pcmPipeWriteFd = pcmPipeWriteFd,
-            )
-            if (tier1Core.success) {
-                activeStrategy = if (tier1Core.usedPipe) "Exclusive Media Loopback (Pipe)" else "Exclusive Media Loopback"
-                activeSummary = "$appName → $btName • Other media → Phone Speaker"
-                lastAttemptTrace = (traceLines + "T1-Core: ${tier1Core.detail}").joinToString(" | ")
-                return if (tier1Core.usedPipe) {
-                    "OK_PIPE|${tier1Core.targetDeviceId}|$activeStrategy|$activeSummary"
-                } else {
-                    "OK|$activeStrategy|$activeSummary"
-                }
-            }
-            traceLines.add("T1-Core: ${tier1Core.detail}")
-
-            // Tier 2: Speaker Default Strategy + Single-UID Exclusive BT Loopback (48kHz stereo)
-            val tier2 = tryStartSpeakerStrategyWithBtLoopback(
+            // Tier 1 (Primary): Speaker Default Strategy + Single-UID Exclusive BT Loopback (48kHz stereo)
+            // Makes Android's native Media slider control Phone Speaker, while the Cast slider controls BT gain.
+            val tier1StrategyBt = tryStartSpeakerStrategyWithBtLoopback(
                 context = ctx,
                 audioManager = audioManager,
                 looper = looper,
@@ -199,17 +159,61 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 speakerDevice = speakerDevice,
                 pcmPipeWriteFd = pcmPipeWriteFd,
             )
-            if (tier2.success) {
-                activeStrategy = if (tier2.usedPipe) "Speaker Default + BT Pipe" else "Speaker Default + BT Loopback"
+            if (tier1StrategyBt.success) {
+                activeStrategy = if (tier1StrategyBt.usedPipe) "Speaker Default + BT Pipe" else "Speaker Default + BT Loopback"
                 activeSummary = "$appName → $btName • All other audio → Phone Speaker"
-                lastAttemptTrace = (traceLines + "T2: ${tier2.detail}").joinToString(" | ")
-                return if (tier2.usedPipe) {
-                    "OK_PIPE|${tier2.targetDeviceId}|$activeStrategy|$activeSummary"
+                lastAttemptTrace = "T1-StrategyBT: ${tier1StrategyBt.detail}"
+                return if (tier1StrategyBt.usedPipe) {
+                    "OK_PIPE|${tier1StrategyBt.targetDeviceId}|$activeStrategy|$activeSummary"
                 } else {
                     "OK|$activeStrategy|$activeSummary"
                 }
             }
-            traceLines.add("T2-StrategyBT: ${tier2.detail}")
+            traceLines.add("T1-StrategyBT: ${tier1StrategyBt.detail}")
+
+            // Tier 2a (Fallback): Exclusive Pure-Loopback Detach (Full usages, 48kHz stereo) -> Phone Speaker
+            val tier2Full = tryStartExclusiveSpeakerLoopback(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                excludedUids = excludedUids,
+                speakerDevice = speakerDevice,
+                usages = FULL_SPEAKER_USAGES,
+                pcmPipeWriteFd = pcmPipeWriteFd,
+            )
+            if (tier2Full.success) {
+                activeStrategy = if (tier2Full.usedPipe) "Exclusive Loopback (Pipe)" else "Exclusive Loopback"
+                activeSummary = "$appName → $btName • All other audio → Phone Speaker"
+                lastAttemptTrace = (traceLines + "T2-Full: ${tier2Full.detail}").joinToString(" | ")
+                return if (tier2Full.usedPipe) {
+                    "OK_PIPE|${tier2Full.targetDeviceId}|$activeStrategy|$activeSummary"
+                } else {
+                    "OK|$activeStrategy|$activeSummary"
+                }
+            }
+            traceLines.add("T2-Full: ${tier2Full.detail}")
+
+            // Tier 2b (Fallback): Core Media/Game/Unknown Loopback (48kHz stereo) -> Phone Speaker
+            val tier2Core = tryStartExclusiveSpeakerLoopback(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                excludedUids = excludedUids,
+                speakerDevice = speakerDevice,
+                usages = CORE_MEDIA_USAGES,
+                pcmPipeWriteFd = pcmPipeWriteFd,
+            )
+            if (tier2Core.success) {
+                activeStrategy = if (tier2Core.usedPipe) "Exclusive Media Loopback (Pipe)" else "Exclusive Media Loopback"
+                activeSummary = "$appName → $btName • Other media → Phone Speaker"
+                lastAttemptTrace = (traceLines + "T2-Core: ${tier2Core.detail}").joinToString(" | ")
+                return if (tier2Core.usedPipe) {
+                    "OK_PIPE|${tier2Core.targetDeviceId}|$activeStrategy|$activeSummary"
+                } else {
+                    "OK|$activeStrategy|$activeSummary"
+                }
+            }
+            traceLines.add("T2-Core: ${tier2Core.detail}")
 
             // Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy
             val tier3 = tryRegisterExclusiveDualMixPolicy(
@@ -297,6 +301,12 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         val audioManager = ctx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         clearSplitRoutesInternal(audioManager)
         return "OK|Cleared|Split Audio policy unregistered and default Pixel routing restored."
+    }
+
+    override fun setLoopbackVolume(gain: Float) {
+        val clamped = gain.coerceIn(0f, 1f)
+        currentLoopbackGain = clamped
+        runCatching { activeAudioTrack?.setVolume(clamped) }
     }
 
     override fun setMultiSoundIgnore(packageName: String?, ignore: Boolean): String {
@@ -875,6 +885,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 if (built.state == AudioTrack.STATE_INITIALIZED) {
                     val preferredSet = built.setPreferredDevice(targetDevice)
                     if (preferredSet) {
+                        runCatching { built.setVolume(currentLoopbackGain) }
                         return built to "shellAudioTrack($label)"
                     } else {
                         errors.add("$label:setPreferredDevice(${friendlyDeviceName(targetDevice)})=false")
