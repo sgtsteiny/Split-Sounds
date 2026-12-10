@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-09
+
+### Fixed
+- **Stock Pixel `registerAudioPolicy` Error Fix**: Replaced unsupported physical `ROUTE_FLAG_RENDER` mixes as the primary engine with Shizuku **Exclusive Pure-Loopback Detach** (`ROUTE_FLAG_LOOP_BACK` only), completely silencing non-selected apps on Bluetooth (zero Bluetooth bleed) and pumping them on an `URGENT_AUDIO` low-latency thread directly to the Phone Speaker while keeping your chosen Bluetooth app 100% native on Bluetooth.
+- **Shell Context Attribution & Policy Looper**: Resolved a proper `com.android.shell` package context inside the Shizuku service for Android 14–16 `AttributionSource` checks and attached a dedicated `HandlerThread` `Looper` to `AudioPolicy.Builder`.
+- **Three-Tier Automatic Fallback Chain**: Falls back automatically from Full Exclusive Loopback → Core Media Loopback → Speaker Default Strategy + Single-UID Bluetooth Loopback → Legacy Dual Render Mix.
+
+### Added
+- **One-Tap Status Copy & AudioService Diagnostics**: Added a Copy button inside the `Info (i)` status sheet along with shell permission/context diagnostics and per-tier trace reporting.
+
 ## [1.0.4] - 2026-12-09
 
 ### Fixed

@@ -254,8 +254,15 @@ class ShizukuRoutingManager(private val context: Context) {
                 IllegalStateException("Shizuku routing worker unavailable. Make sure Shizuku is running and authorized."),
             )
 
+        val clientAppUid = context.applicationInfo.uid
         val rawResponse = runCatching {
-            service.applyExclusiveBluetoothSplit(btAppUid, btAppLabel, btDeviceId, speakerDeviceId)
+            service.applyExclusiveBluetoothSplit(
+                btAppUid,
+                btAppLabel,
+                btDeviceId,
+                speakerDeviceId,
+                clientAppUid,
+            )
         }.getOrElse { e ->
             return@withContext Result.failure(
                 IllegalStateException("Shizuku IPC failed: ${e.localizedMessage ?: "disconnected"}"),

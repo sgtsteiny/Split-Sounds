@@ -35,6 +35,7 @@ interface ISplitRoutingUserService {
     /**
      * Samsung Separate App Sound model: routes ONLY btAppUid to btDeviceId,
      * and forces ALL other phone media/audio to speakerDeviceId as if Bluetooth were not connected.
+     * Excludes clientAppUid and the shell UID from loopback capture to guarantee zero echo.
      */
-    String applyExclusiveBluetoothSplit(int btAppUid, String btAppLabel, int btDeviceId, int speakerDeviceId) = 7;
+    String applyExclusiveBluetoothSplit(int btAppUid, String btAppLabel, int btDeviceId, int speakerDeviceId, int clientAppUid) = 7;
 }

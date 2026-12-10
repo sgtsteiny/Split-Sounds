@@ -1,6 +1,6 @@
 {
   "name": "Split Sounds",
-  "description": "Pixel-native audio router, live stream mixer, Quick Settings tile panel, and Audio Playback Capture bridge for Bluetooth and phone speaker separation.",
+  "description": "Pixel Separate App Sound audio router powered by Shizuku exclusive loopback routing, live stream mixer, and one-tap Quick Settings tile.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

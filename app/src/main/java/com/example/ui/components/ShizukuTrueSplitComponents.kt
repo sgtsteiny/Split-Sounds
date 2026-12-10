@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
@@ -46,11 +51,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.shizuku.ShizukuAvailability
 import com.example.shizuku.ShizukuEngineState
 import com.example.shizuku.ShizukuRoutingManager
+import kotlinx.coroutines.delay
 
 @Composable
 fun ShizukuEngineHeroCard(
@@ -341,9 +351,18 @@ fun ShizukuDetailsSheet(
     onRefreshDiagnostics: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+    var copiedDiagnostics by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onRefreshDiagnostics()
+    }
+
+    LaunchedEffect(copiedDiagnostics) {
+        if (copiedDiagnostics) {
+            delay(2_000L)
+            copiedDiagnostics = false
+        }
     }
 
     val commonSocialApps = remember(selectedBtAppPackage) {
@@ -440,6 +459,7 @@ fun ShizukuDetailsSheet(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val statusText = diagnostics.ifBlank { shizukuState.lastDiagnosticMessage }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -449,12 +469,30 @@ fun ShizukuDetailsSheet(
                                 text = "Status",
                                 style = MaterialTheme.typography.titleSmall,
                             )
-                            IconButton(onClick = onRefreshDiagnostics) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Split Sounds Status", statusText))
+                                        copiedDiagnostics = true
+                                    },
+                                    modifier = Modifier.testTag("copy_shizuku_diagnostics_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedDiagnostics) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy status",
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRefreshDiagnostics,
+                                    modifier = Modifier.testTag("refresh_shizuku_diagnostics_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status")
+                                }
                             }
                         }
                         Text(
-                            text = diagnostics.ifBlank { shizukuState.lastDiagnosticMessage },
+                            text = statusText,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
