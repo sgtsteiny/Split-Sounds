@@ -70,8 +70,9 @@ class SplitSoundsApp : Application() {
         }
 
         val outputs = audioController.outputDevices.value
-        val connectedBt = outputs.firstOrNull { it.isBluetooth }
-            ?: return Result.failure(IllegalStateException("Connect a Bluetooth device first."))
+        val connectedBt = outputs.firstOrNull { it.type == AudioOutputType.BLUETOOTH_A2DP }
+            ?: outputs.firstOrNull { it.type == AudioOutputType.BLE_HEADSET }
+            ?: return Result.failure(IllegalStateException("Connect a Bluetooth media device first."))
         val builtInSpeaker = outputs.firstOrNull { it.type == AudioOutputType.BUILTIN_SPEAKER }
             ?: return Result.failure(IllegalStateException("Phone speaker unavailable."))
 

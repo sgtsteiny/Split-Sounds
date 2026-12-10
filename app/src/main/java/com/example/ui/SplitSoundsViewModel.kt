@@ -78,7 +78,7 @@ class SplitSoundsViewModel(application: Application) : AndroidViewModel(applicat
         // Automatically re-sync active Exclusive Split whenever Bluetooth connects/switches/disconnects
         viewModelScope.launch {
             outputDevices
-                .map { list -> list.firstOrNull { it.isBluetooth }?.id }
+                .map { list -> list.firstOrNull { it.isBluetoothMedia }?.id }
                 .distinctUntilChanged()
                 .collect { btId ->
                     if (shizukuState.value.availability == ShizukuAvailability.ACTIVE) {

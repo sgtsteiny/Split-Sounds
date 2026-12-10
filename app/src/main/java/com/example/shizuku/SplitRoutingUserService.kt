@@ -22,6 +22,7 @@ import java.io.BufferedReader
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.exitProcess
 
 /**
@@ -66,6 +67,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     private var pumpThread: Thread? = null
 
     private val pumpRunning = AtomicBoolean(false)
+
+    private val capturedPcmBytes = AtomicLong(0L)
 
     @Volatile
     private var overriddenStrategies: List<Any> = emptyList()
@@ -129,9 +132,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             }
 
             val allOutputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val btDevice = allOutputs.firstOrNull { it.id == btDeviceId }
-                ?: allOutputs.firstOrNull { isBluetoothOutput(it) }
-                ?: return "ERR|No connected Bluetooth audio device found."
+            val btDevice = findPreferredBluetoothMediaDevice(allOutputs, btDeviceId)
+                ?: return "ERR|No connected Bluetooth media audio device found."
 
             val speakerDevice = allOutputs.firstOrNull { it.id == speakerDeviceId }
                 ?: allOutputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
@@ -360,6 +362,10 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         val hasCaptureMedia = hasPermissionSafe(ctx, "android.permission.CAPTURE_MEDIA_OUTPUT")
         val policyActive = activePolicy != null || overriddenStrategies.isNotEmpty()
         val pumpAlive = pumpRunning.get() && (pumpThread?.isAlive == true)
+        val shellRoutedDevice = runCatching { activeAudioTrack?.routedDevice }.getOrNull()
+        val shellRoutedLabel = shellRoutedDevice?.let { "${friendlyDeviceName(it)} (type=${it.type}, id=${it.id})" }
+            ?: if (activePipeWriteFd != null) "Kernel Pipe (app process)" else "none"
+        val capturedKb = capturedPcmBytes.get() / 1024L
 
         return buildString {
             appendLine("Shizuku UID: $uid (${if (uid == 0) "root" else if (uid == 2000) "shell" else "other"})")
@@ -367,6 +373,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             appendLine("Perms: MODIFY_ROUTING=$hasModifyRouting, CAPTURE_OUT=$hasCaptureOutput, CAPTURE_MEDIA=$hasCaptureMedia")
             appendLine("Android SDK: ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})")
             appendLine("Split Active: $policyActive ($activeStrategy, pump=$pumpAlive)")
+            appendLine("Routed Output: $shellRoutedLabel")
+            appendLine("Captured PCM: $capturedKb KB")
             appendLine("Routes: $activeSummary")
             if (lastAttemptTrace.isNotBlank()) {
                 append("Trace: $lastAttemptTrace")
@@ -519,6 +527,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             val audioPolicyClass = Class.forName("android.media.audiopolicy.AudioPolicy")
             val audioPolicyBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
 
+            val ruleMatchUsage = readStaticIntField(mixingRuleClass, "RULE_MATCH_ATTRIBUTE_USAGE", 0x1)
             val ruleMatchUid = readStaticIntField(mixingRuleClass, "RULE_MATCH_UID", 0x4)
             val mixRolePlayers = readStaticIntField(mixingRuleClass, "MIX_ROLE_PLAYERS", 0)
             val routeFlagLoopBack = readStaticIntField(audioMixClass, "ROUTE_FLAG_LOOP_BACK", 0x2)
@@ -527,6 +536,15 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             runCatching {
                 mixingRuleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
                     .invoke(ruleBuilder, mixRolePlayers)
+            }
+            val addUsageRule = mixingRuleBuilderClass.getMethod(
+                "addRule",
+                AudioAttributes::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            BT_APP_MEDIA_USAGES.forEach { usage ->
+                val attr = AudioAttributes.Builder().setUsage(usage).build()
+                addUsageRule.invoke(ruleBuilder, attr, ruleMatchUsage)
             }
             mixingRuleBuilderClass.getMethod(
                 "addMixRule",
@@ -733,6 +751,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 activeAudioTrack = shellTrack
                 activePipeWriteFd = null
                 activeAffinityUids = emptyList()
+                capturedPcmBytes.set(0L)
                 pumpRunning.set(true)
 
                 val worker = Thread({
@@ -741,6 +760,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                     while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
                         val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                         if (read > 0) {
+                            capturedPcmBytes.addAndGet(read.toLong())
                             val written = runCatching {
                                 shellTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
                             }.getOrDefault(-1)
@@ -798,6 +818,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         activeAudioTrack = null
         activePipeWriteFd = dupPipeFd
         activeAffinityUids = emptyList()
+        capturedPcmBytes.set(0L)
         pumpRunning.set(true)
 
         val worker = Thread({
@@ -808,6 +829,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                     while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
                         val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                         if (read > 0) {
+                            capturedPcmBytes.addAndGet(read.toLong())
                             outStream.write(buffer, 0, read)
                         } else if (read < 0) {
                             break
@@ -852,10 +874,17 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(3840)
 
-        val modes = listOf(
-            Triple("lowLatency", true, minTrackBytes),
-            Triple("standard", false, minTrackBytes * 2),
-        )
+        val isBluetoothTarget = isBluetoothOutput(targetDevice)
+        val modes = if (isBluetoothTarget) {
+            // Never request PERFORMANCE_MODE_LOW_LATENCY for Bluetooth A2DP / LE Audio:
+            // AudioFlinger has no hardware fast-mixer on BT and can silently fall back to Phone Speaker.
+            listOf(Triple("btStandard", false, minTrackBytes * 2))
+        } else {
+            listOf(
+                Triple("lowLatency", true, minTrackBytes),
+                Triple("standard", false, minTrackBytes * 2),
+            )
+        }
         val errors = mutableListOf<String>()
 
         for ((label, lowLatency, bufBytes) in modes) {
@@ -1185,6 +1214,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         activeAudioTrack = null
         activePipeWriteFd = null
         pumpThread = null
+        capturedPcmBytes.set(0L)
     }
 
     private fun clearStrategyOverrideInternal(audioManager: AudioManager?) {
@@ -1290,6 +1320,19 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }.getOrDefault("")
     }
 
+    private fun findPreferredBluetoothMediaDevice(
+        outputs: Array<AudioDeviceInfo>,
+        requestedId: Int,
+    ): AudioDeviceInfo? {
+        outputs.firstOrNull { it.id == requestedId && isBluetoothOutput(it) }?.let { return it }
+        outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }?.let { return it }
+            outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER }?.let { return it }
+        }
+        return outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_HEARING_AID }
+    }
+
     private fun isBluetoothOutput(device: AudioDeviceInfo): Boolean {
         val type = device.type
         if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_HEARING_AID) return true
@@ -1383,6 +1426,14 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             AudioAttributes.USAGE_MEDIA,
             AudioAttributes.USAGE_GAME,
             AudioAttributes.USAGE_UNKNOWN,
+        )
+
+        private val BT_APP_MEDIA_USAGES = listOf(
+            AudioAttributes.USAGE_MEDIA,
+            AudioAttributes.USAGE_GAME,
+            AudioAttributes.USAGE_UNKNOWN,
+            AudioAttributes.USAGE_ASSISTANT,
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
         )
     }
 }

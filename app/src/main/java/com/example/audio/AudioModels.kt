@@ -111,7 +111,13 @@ data class AudioOutputDevice(
     val isCommunicationCapable: Boolean,
     val isActiveCommunication: Boolean,
     val address: String? = null,
-)
+) {
+    val isBluetoothMedia: Boolean
+        get() = type == AudioOutputType.BLUETOOTH_A2DP || type == AudioOutputType.BLE_HEADSET
+
+    val isMediaOutput: Boolean
+        get() = type != AudioOutputType.BLUETOOTH_SCO && type != AudioOutputType.BUILTIN_EARPIECE
+}
 
 data class InstalledAudioApp(
     val packageName: String,

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-09
+
+### Fixed
+- **Selected App Playing on Bluetooth While Media Slider Controls Phone Speaker**: Added explicit `USAGE_MEDIA` / `USAGE_GAME` / `USAGE_UNKNOWN` / `USAGE_ASSISTANT` / `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` anchor rules alongside `RULE_MATCH_UID` on Tier 1's Bluetooth loopback `AudioMixingRule` so Android 17 intercepts the selected app's stream instead of falling through to the Phone Speaker default strategy.
+- **Bluetooth `AudioTrack` Output Pinning**: Stopped requesting `PERFORMANCE_MODE_LOW_LATENCY` on Bluetooth A2DP / LE Audio `AudioTrack` outputs (in both Shizuku shell and local kernel-pipe playback) so `AudioFlinger` routes cleanly to Bluetooth instead of falling back to Phone Speaker's fast mixer.
+- **Strict Bluetooth Media Endpoint Selection**: Ensured Split Audio strictly binds to Bluetooth media endpoints (`A2DP` / `LE Audio` / `Hearing Aid`) and never accidentally targets telephony-only `Bluetooth Calls (SCO)`.
+
+### Changed
+- **Media-Only Outputs Strip on Mixer Screen**: Removed **Bluetooth Calls** (`BLUETOOTH_SCO`) and **Phone Earpiece** (`BUILTIN_EARPIECE`) from the Mixer screen's Outputs strip since Split Sounds splits media audio only.
+- **Enhanced Shizuku Status Diagnostics**: Added live `Routed Output` (hardware device name, type, and ID) and `Captured PCM` / `Local PCM Played` counters to the Shizuku Status sheet for instant verification.
+
 ## [1.0.8] - 2026-12-09
 
 ### Added

@@ -83,7 +83,8 @@ fun MixerScreen(
     )
     val activeCount = streams.count { it.isActivePlayback }
     val isSplitActive = shizukuState.availability == ShizukuAvailability.ACTIVE
-    val connectedBt = outputDevices.firstOrNull { it.isBluetooth }
+    val mediaOutputDevices = outputDevices.filter { it.isMediaOutput }
+    val connectedBt = mediaOutputDevices.firstOrNull { it.isBluetoothMedia }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -302,12 +303,12 @@ fun MixerScreen(
             }
         }
 
-        if (outputDevices.isNotEmpty()) {
+        if (mediaOutputDevices.isNotEmpty()) {
             item(key = "outputs_row") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(outputDevices, key = { it.id }) { device ->
+                    items(mediaOutputDevices, key = { it.id }) { device ->
                         OutputDeviceChip(
                             device = device,
                             onClick = onOpenBluetoothSettings,

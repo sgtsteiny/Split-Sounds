@@ -19,6 +19,7 @@ import com.example.audio.CastVolumeController
 import com.example.tile.SplitSoundsTileService
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +89,7 @@ class ShizukuRoutingManager(private val context: Context) {
     private var localPipeThread: Thread? = null
 
     private val localPipeRunning = AtomicBoolean(false)
+    private val localPipeBytesPlayed = AtomicLong(0L)
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val castVolumeController = CastVolumeController(context)
@@ -506,7 +508,14 @@ class ShizukuRoutingManager(private val context: Context) {
             appendLine("Permission Granted: ${s.hasPermission}")
             appendLine("Worker Bound: ${s.isServiceBound}")
             if (localPipeRunning.get()) {
+                val routed = runCatching { localPipeAudioTrack?.routedDevice }.getOrNull()
+                val routedLabel = routed?.let {
+                    val name = it.productName?.toString()?.takeIf { n -> n.isNotBlank() } ?: "Device"
+                    "$name (type=${it.type}, id=${it.id})"
+                } ?: "unknown"
                 appendLine("Local Pipe Playback: active (${localPipeThread?.isAlive == true})")
+                appendLine("Local Routed Output: $routedLabel")
+                appendLine("Local PCM Played: ${localPipeBytesPlayed.get() / 1024L} KB")
             }
             if (castVolumeController.isActive) {
                 appendLine("Cast Slider Volume: ${castVolumeController.currentStep}/${CastVolumeController.MAX_STEPS}")
@@ -578,9 +587,17 @@ class ShizukuRoutingManager(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(3840)
 
+        val isBluetoothTarget = isBluetoothMediaDevice(targetDevice)
+        val trackModes = if (isBluetoothTarget) {
+            // Never request LOW_LATENCY for Bluetooth A2DP / LE Audio so AudioFlinger routes to BT, not Speaker.
+            listOf(false to (minBuf * 2))
+        } else {
+            listOf(true to minBuf, false to (minBuf * 2))
+        }
+
         var builtTrack: AudioTrack? = null
         var lastErr = ""
-        for ((lowLatency, bufSize) in listOf(true to minBuf, false to (minBuf * 2))) {
+        for ((lowLatency, bufSize) in trackModes) {
             val candidate = runCatching {
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(trackAttrs)
@@ -619,6 +636,7 @@ class ShizukuRoutingManager(private val context: Context) {
 
         localPipeReadFd = readFd
         localPipeAudioTrack = audioTrack
+        localPipeBytesPlayed.set(0L)
         localPipeRunning.set(true)
 
         val worker = Thread({
@@ -633,6 +651,7 @@ class ShizukuRoutingManager(private val context: Context) {
                                 audioTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
                             }.getOrDefault(-1)
                             if (written < 0) break
+                            if (written > 0) localPipeBytesPlayed.addAndGet(written.toLong())
                         } else if (read < 0) {
                             break
                         }
@@ -666,6 +685,16 @@ class ShizukuRoutingManager(private val context: Context) {
         localPipeReadFd = null
         localPipeAudioTrack = null
         localPipeThread = null
+        localPipeBytesPlayed.set(0L)
+    }
+
+    private fun isBluetoothMediaDevice(device: AudioDeviceInfo): Boolean {
+        val type = device.type
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_HEARING_AID) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        ) return true
+        return false
     }
 
     private fun ensureUserServiceBindAsync() {

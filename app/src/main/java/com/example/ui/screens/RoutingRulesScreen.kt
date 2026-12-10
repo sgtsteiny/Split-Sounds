@@ -83,7 +83,7 @@ fun RoutingRulesScreen(
     var showDetailsSheet by remember { mutableStateOf(false) }
 
     val connectedBluetooth = remember(outputDevices) {
-        outputDevices.firstOrNull { it.isBluetooth }
+        outputDevices.firstOrNull { it.isBluetoothMedia }
     }
     val isExclusiveSplitActive = shizukuState.availability == ShizukuAvailability.ACTIVE
 
