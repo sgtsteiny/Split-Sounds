@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-09
+
+### Fixed
+- **48 kHz Stereo Loopback on Android 17 (SDK 37)**: Removed the `allowPrivilegedPlaybackCapture(true)` flag that enforced a 16 kHz sample-rate cap (`Privileged audio capture sample rate 48000 can not be over 16000kHz`), enabling both Tier 1 (Exclusive Loopback → Phone Speaker) and Tier 2 (Speaker Default Strategy + BT Loopback) at full 48 kHz stereo.
+- **Shell Context Attribution (`com.android.shell`)**: Added a `ShellAttributionContext` wrapper overriding `packageName`, `opPackageName`, and `AttributionSource` to `com.android.shell` so Android 14–17 `AudioPolicy` and `AudioRecord` validation matches Shizuku's UID `2000`.
+- **Direct `REMOTE_SUBMIX` Sink Fallback**: Added an automatic fallback that constructs a `REMOTE_SUBMIX` `AudioRecord` bound to the registered mix address (`addr=<registrationId>`) with shell attribution if `createAudioRecordSink` returns null, plus richer status diagnostics.
+
 ## [1.0.5] - 2026-12-09
 
 ### Fixed

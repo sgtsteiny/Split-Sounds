@@ -1,6 +1,8 @@
 package com.example.shizuku
 
+import android.content.AttributionSource
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
@@ -8,11 +10,13 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import androidx.annotation.Keep
+import androidx.annotation.RequiresApi
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,10 +25,10 @@ import kotlin.system.exitProcess
 /**
  * Privileged Shizuku UserService running under com.android.shell (UID 2000) without root.
  * Implements 3-tier Samsung-style "One Bluetooth App + Phone Speaker Default" separation:
- *  - Tier 1 (Primary): Exclusive Pure-Loopback Detach (ROUTE_FLAG_LOOP_BACK only -> Phone Speaker)
+ *  - Tier 1 (Primary): Exclusive Pure-Loopback Detach (ROUTE_FLAG_LOOP_BACK only, 48kHz stereo -> Phone Speaker)
  *    Chosen BT app UID is excluded so it plays 100% natively on Bluetooth with zero added latency;
  *    all other apps are detached from Bluetooth (zero bleed) and pumped to Phone Speaker.
- *  - Tier 2 (Fallback): Speaker Default Strategy (setPreferredDeviceForStrategy) + Single-UID BT Loopback
+ *  - Tier 2 (Fallback): Speaker Default Strategy (setPreferredDeviceForStrategy) + Single-UID BT Loopback (48kHz stereo)
  *  - Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy (ROUTE_FLAG_RENDER)
  */
 @Keep
@@ -117,16 +121,16 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         val appName = btAppLabel?.takeIf { it.isNotBlank() } ?: "Selected App"
         val btName = friendlyDeviceName(btDevice)
         val looper = ensurePolicyLooper()
-        val canPrivCapture = hasAnyCapturePermission(ctx)
         val traceLines = mutableListOf<String>()
 
-        // Tier 1a: Exclusive Pure-Loopback Detach (Media + Social + Games + Notifications) -> Phone Speaker
         val excludedUids = buildList {
             add(btAppUid)
             add(Process.myUid())
             if (clientAppUid > 0) add(clientAppUid)
         }.distinct()
 
+        // Tier 1a: Exclusive Pure-Loopback Detach (Media + Social + Games + Notifications, 48kHz stereo) -> Phone Speaker
+        // Note: Do NOT set allowPrivilegedPlaybackCapture(true), which caps sample rate to 16kHz on Android 14-17.
         val tier1Full = tryStartExclusiveSpeakerLoopback(
             context = ctx,
             audioManager = audioManager,
@@ -134,7 +138,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             excludedUids = excludedUids,
             speakerDevice = speakerDevice,
             usages = FULL_SPEAKER_USAGES,
-            allowPrivilegedCapture = canPrivCapture,
         )
         if (tier1Full.first) {
             activeStrategy = "Exclusive Loopback"
@@ -144,7 +147,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }
         traceLines.add("T1-Full: ${tier1Full.second}")
 
-        // Tier 1b: Core Media/Game/Unknown Loopback (and without privileged capture flag if rejected)
+        // Tier 1b: Core Media/Game/Unknown Loopback (48kHz stereo)
         val tier1Core = tryStartExclusiveSpeakerLoopback(
             context = ctx,
             audioManager = audioManager,
@@ -152,7 +155,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             excludedUids = excludedUids,
             speakerDevice = speakerDevice,
             usages = CORE_MEDIA_USAGES,
-            allowPrivilegedCapture = false,
         )
         if (tier1Core.first) {
             activeStrategy = "Exclusive Media Loopback"
@@ -162,7 +164,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }
         traceLines.add("T1-Core: ${tier1Core.second}")
 
-        // Tier 2: Speaker Default Strategy + Single-UID Exclusive BT Loopback
+        // Tier 2: Speaker Default Strategy + Single-UID Exclusive BT Loopback (48kHz stereo)
         val tier2 = tryStartSpeakerStrategyWithBtLoopback(
             context = ctx,
             audioManager = audioManager,
@@ -170,7 +172,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             btAppUid = btAppUid,
             btDevice = btDevice,
             speakerDevice = speakerDevice,
-            allowPrivilegedCapture = canPrivCapture,
         )
         if (tier2.first) {
             activeStrategy = "Speaker Default + BT Loopback"
@@ -302,7 +303,14 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     override fun getDiagnosticSummary(): String {
         val uid = Process.myUid()
         val ctx = resolvePrivilegedContext()
-        val opPkg = runCatching { ctx?.opPackageName }.getOrNull() ?: ctx?.packageName ?: "null"
+        val opPkg = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ctx?.opPackageName else ctx?.packageName
+        }.getOrNull() ?: ctx?.packageName ?: "null"
+        val attrPkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { ctx?.attributionSource?.packageName }.getOrNull() ?: "null"
+        } else {
+            opPkg
+        }
         val hasModifyRouting = hasPermissionSafe(ctx, "android.permission.MODIFY_AUDIO_ROUTING")
         val hasCaptureOutput = hasPermissionSafe(ctx, "android.permission.CAPTURE_AUDIO_OUTPUT")
         val hasCaptureMedia = hasPermissionSafe(ctx, "android.permission.CAPTURE_MEDIA_OUTPUT")
@@ -311,7 +319,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
         return buildString {
             appendLine("Shizuku UID: $uid (${if (uid == 0) "root" else if (uid == 2000) "shell" else "other"})")
-            appendLine("Context Package: $opPkg")
+            appendLine("Context Package: $opPkg (attr=$attrPkg)")
             appendLine("Perms: MODIFY_ROUTING=$hasModifyRouting, CAPTURE_OUT=$hasCaptureOutput, CAPTURE_MEDIA=$hasCaptureMedia")
             appendLine("Android SDK: ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})")
             appendLine("Split Active: $policyActive ($activeStrategy, pump=$pumpAlive)")
@@ -324,8 +332,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
     /**
      * Tier 1 (Primary):
-     * Registers a pure ROUTE_FLAG_LOOP_BACK (0x2, NOT LOOP_BACK_RENDER) AudioPolicy matching
-     * all specified usages while excluding the chosen BT app UID + shell UID + Split Sounds UID.
+     * Registers a pure ROUTE_FLAG_LOOP_BACK (0x2, NOT LOOP_BACK_RENDER) AudioPolicy at 48kHz stereo
+     * matching all specified usages while excluding the chosen BT app UID + shell UID + Split Sounds UID.
      * Matched audio is completely silenced on Bluetooth (zero bleed) and pumped via a low-latency
      * AudioTrack pinned directly to Phone Speaker.
      */
@@ -336,7 +344,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         excludedUids: List<Int>,
         speakerDevice: AudioDeviceInfo,
         usages: List<Int>,
-        allowPrivilegedCapture: Boolean,
     ): Pair<Boolean, String> {
         var registeredPolicy: Any? = null
         return runCatching {
@@ -356,14 +363,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             runCatching {
                 mixingRuleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
                     .invoke(ruleBuilder, mixRolePlayers)
-            }
-            if (allowPrivilegedCapture) {
-                runCatching {
-                    mixingRuleBuilderClass.getMethod(
-                        "allowPrivilegedPlaybackCapture",
-                        Boolean::class.javaPrimitiveType,
-                    ).invoke(ruleBuilder, true)
-                }
             }
 
             val addUsageRule = mixingRuleBuilderClass.getMethod(
@@ -411,12 +410,19 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             }
             registeredPolicy = policy
 
-            val sinkRecord = audioPolicyClass.getMethod("createAudioRecordSink", audioMixClass)
-                .invoke(policy, mix) as? AudioRecord
-                ?: run {
-                    unregisterPolicySafe(audioManager, policy)
-                    return false to "createAudioRecordSink returned null"
-                }
+            val sinkResult = obtainLoopbackAudioRecordSink(
+                context = context,
+                policy = policy,
+                audioPolicyClass = audioPolicyClass,
+                audioMixClass = audioMixClass,
+                originalMix = mix,
+                loopbackFormat = loopbackFormat,
+            )
+            val sinkRecord = sinkResult.first
+            if (sinkRecord == null) {
+                unregisterPolicySafe(audioManager, policy)
+                return false to sinkResult.second
+            }
 
             val pumpResult = startLoopbackPump(
                 policy = policy,
@@ -429,7 +435,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 return false to pumpResult.second
             }
 
-            true to "Pure loopback detach active -> Phone Speaker (${usages.size} usages)"
+            true to "Pure loopback detach active -> Phone Speaker (${usages.size} usages, ${sinkResult.second})"
         }.getOrElse { e ->
             registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
             val cause = e.cause ?: e
@@ -441,8 +447,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
      * Tier 2 (Automatic Fallback):
      * 1) Pins default MEDIA/GAME/NOTIFICATION AudioProductStrategy to Phone Speaker
      *    ("as if Bluetooth were not connected").
-     * 2) Registers a single-UID ROUTE_FLAG_LOOP_BACK AudioPolicy matching ONLY btAppUid and
-     *    pumps its PCM stream directly to Connected Bluetooth via AudioTrack.preferredDevice.
+     * 2) Registers a single-UID ROUTE_FLAG_LOOP_BACK AudioPolicy at 48kHz stereo matching ONLY btAppUid
+     *    and pumps its PCM stream directly to Connected Bluetooth via AudioTrack.preferredDevice.
      */
     private fun tryStartSpeakerStrategyWithBtLoopback(
         context: Context,
@@ -451,7 +457,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         btAppUid: Int,
         btDevice: AudioDeviceInfo,
         speakerDevice: AudioDeviceInfo,
-        allowPrivilegedCapture: Boolean,
     ): Pair<Boolean, String> {
         var registeredPolicy: Any? = null
         return runCatching {
@@ -475,14 +480,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             runCatching {
                 mixingRuleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
                     .invoke(ruleBuilder, mixRolePlayers)
-            }
-            if (allowPrivilegedCapture) {
-                runCatching {
-                    mixingRuleBuilderClass.getMethod(
-                        "allowPrivilegedPlaybackCapture",
-                        Boolean::class.javaPrimitiveType,
-                    ).invoke(ruleBuilder, true)
-                }
             }
             mixingRuleBuilderClass.getMethod(
                 "addMixRule",
@@ -516,13 +513,20 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             }
             registeredPolicy = policy
 
-            val sinkRecord = audioPolicyClass.getMethod("createAudioRecordSink", audioMixClass)
-                .invoke(policy, btMix) as? AudioRecord
-                ?: run {
-                    unregisterPolicySafe(audioManager, policy)
-                    clearStrategyOverrideInternal(audioManager)
-                    return false to "BT createAudioRecordSink returned null"
-                }
+            val sinkResult = obtainLoopbackAudioRecordSink(
+                context = context,
+                policy = policy,
+                audioPolicyClass = audioPolicyClass,
+                audioMixClass = audioMixClass,
+                originalMix = btMix,
+                loopbackFormat = loopbackFormat,
+            )
+            val sinkRecord = sinkResult.first
+            if (sinkRecord == null) {
+                unregisterPolicySafe(audioManager, policy)
+                clearStrategyOverrideInternal(audioManager)
+                return false to "BT sink: ${sinkResult.second}"
+            }
 
             val pumpResult = startLoopbackPump(
                 policy = policy,
@@ -536,12 +540,112 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 return false to pumpResult.second
             }
 
-            true to "Speaker strategy + BT UID loopback active"
+            true to "Speaker strategy + BT UID loopback active (${sinkResult.second})"
         }.getOrElse { e ->
             registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
             clearStrategyOverrideInternal(audioManager)
             val cause = e.cause ?: e
             false to "${cause.javaClass.simpleName}: ${cause.message ?: "error"}"
+        }
+    }
+
+    /**
+     * Acquires the loopback AudioRecord sink from a registered AudioPolicy.
+     * 1) Tries official AudioPolicy.createAudioRecordSink(registeredMix) with ShellAttributionContext.
+     * 2) Falls back to constructing a direct REMOTE_SUBMIX AudioRecord bound to addr=<mixRegistrationId>
+     *    with ShellAttributionContext explicitly injected via AudioRecord.Builder.setContext().
+     */
+    private fun obtainLoopbackAudioRecordSink(
+        context: Context,
+        policy: Any,
+        audioPolicyClass: Class<*>,
+        audioMixClass: Class<*>,
+        originalMix: Any,
+        loopbackFormat: AudioFormat,
+    ): Pair<AudioRecord?, String> {
+        val registeredMix = runCatching {
+            val cfg = audioPolicyClass.getMethod("getConfig").invoke(policy)
+            val mixes = cfg?.javaClass?.getMethod("getMixes")?.invoke(cfg) as? List<*>
+            mixes?.firstOrNull()
+        }.getOrNull() ?: originalMix
+
+        val policyStatus = runCatching {
+            audioPolicyClass.getMethod("getStatus").invoke(policy)
+        }.getOrNull()
+        val mixReg = runCatching {
+            audioMixClass.getMethod("getRegistration").invoke(registeredMix) as? String
+        }.getOrNull().orEmpty()
+
+        // Path A: Official AudioPolicy.createAudioRecordSink(mix)
+        var sinkError = ""
+        val officialRecord = runCatching {
+            audioPolicyClass.getMethod("createAudioRecordSink", audioMixClass)
+                .invoke(policy, registeredMix) as? AudioRecord
+        }.getOrElse { e ->
+            val cause = e.cause ?: e
+            sinkError = "${cause.javaClass.simpleName}:${cause.message}"
+            null
+        }
+        if (officialRecord != null && officialRecord.state == AudioRecord.STATE_INITIALIZED) {
+            return officialRecord to "createAudioRecordSink"
+        }
+        if (officialRecord != null) {
+            sinkError = "uninitialized(state=${officialRecord.state})"
+            runCatching { officialRecord.release() }
+        } else if (sinkError.isBlank()) {
+            sinkError = "null(status=$policyStatus, reg='$mixReg')"
+        }
+
+        // Path B: Direct REMOTE_SUBMIX AudioRecord.Builder with ShellAttributionContext + addr=<mixReg>
+        if (mixReg.isBlank()) {
+            return null to "createAudioRecordSink=$sinkError; mixRegistration blank"
+        }
+
+        val directResult = runCatching {
+            val attrBuilder = AudioAttributes.Builder()
+            AudioAttributes.Builder::class.java
+                .getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType)
+                .invoke(attrBuilder, MediaRecorder.AudioSource.REMOTE_SUBMIX)
+            val addTagMethod = AudioAttributes.Builder::class.java
+                .getMethod("addTag", String::class.java)
+            addTagMethod.invoke(attrBuilder, "addr=$mixReg")
+            addTagMethod.invoke(attrBuilder, "fixedVolume")
+            val submixAttrs = attrBuilder.build()
+
+            val minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(3840)
+
+            val recordBuilder = AudioRecord.Builder()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                recordBuilder.setContext(context)
+            }
+            AudioRecord.Builder::class.java
+                .getMethod("setAudioAttributes", AudioAttributes::class.java)
+                .invoke(recordBuilder, submixAttrs)
+            recordBuilder
+                .setAudioFormat(loopbackFormat)
+                .setBufferSizeInBytes(minBuf * 2)
+
+            val built = recordBuilder.build()
+            if (built.state == AudioRecord.STATE_INITIALIZED) {
+                built to "directSubmix(addr=$mixReg)"
+            } else {
+                val st = built.state
+                runCatching { built.release() }
+                null to "directSubmix uninitialized(state=$st)"
+            }
+        }.getOrElse { e ->
+            val cause = e.cause ?: e
+            null to "directSubmix ${cause.javaClass.simpleName}: ${cause.message ?: "error"}"
+        }
+
+        return if (directResult.first != null) {
+            directResult
+        } else {
+            null to "sink=$sinkError; ${directResult.second}"
         }
     }
 
@@ -975,28 +1079,16 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     }
 
     private fun resolvePrivilegedContext(): Context? {
-        val base = rawContext ?: obtainSystemContext() ?: return null
+        val sysCtx = obtainSystemContext()
+        val base = sysCtx ?: rawContext ?: return null
         val uid = Process.myUid()
         if (uid == SHELL_UID) {
-            val currentOpPkg = runCatching { base.opPackageName }.getOrNull()
-            if (currentOpPkg == SHELL_PACKAGE_NAME) return base
-            val shellFromBase = runCatching {
+            val shellPkgCtx = runCatching {
                 base.createPackageContext(SHELL_PACKAGE_NAME, Context.CONTEXT_IGNORE_SECURITY)
-            }.getOrNull()
-            if (shellFromBase != null) return shellFromBase
-            val shellFromSys = runCatching {
-                obtainSystemContext()?.createPackageContext(SHELL_PACKAGE_NAME, Context.CONTEXT_IGNORE_SECURITY)
-            }.getOrNull()
-            if (shellFromSys != null) return shellFromSys
-        } else if (uid == 0) {
-            obtainSystemContext()?.let { return it }
+            }.getOrNull() ?: base
+            return ShellAttributionContext(shellPkgCtx, SHELL_PACKAGE_NAME)
         }
-        return obtainSystemContext() ?: base
-    }
-
-    private fun hasAnyCapturePermission(context: Context): Boolean {
-        return hasPermissionSafe(context, "android.permission.CAPTURE_AUDIO_OUTPUT") ||
-            hasPermissionSafe(context, "android.permission.CAPTURE_MEDIA_OUTPUT")
+        return base
     }
 
     private fun hasPermissionSafe(context: Context?, permission: String): Boolean {
@@ -1016,6 +1108,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 "-s",
                 "AudioService:W",
                 "AudioPolicy:W",
+                "AudioRecord:E",
                 "APM_AudioPolicyManager:W",
             ).redirectErrorStream(true).start()
             val output = readProcessOutput(process)
@@ -1074,6 +1167,33 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 ?: activityThreadClass.getMethod("systemMain").invoke(null)
             activityThreadClass.getMethod("getSystemContext").invoke(currentThread) as? Context
         }.getOrNull()
+    }
+
+    /**
+     * Context wrapper matching UID 2000 (com.android.shell) across packageName, opPackageName,
+     * and Android 12+ AttributionSource so AudioPolicy and AudioRecord pass Android 14-17
+     * AppOps / AudioFlinger attribution validation.
+     */
+    private class ShellAttributionContext(
+        base: Context,
+        private val shellPackage: String,
+    ) : ContextWrapper(base) {
+
+        override fun getPackageName(): String = shellPackage
+
+        override fun getOpPackageName(): String = shellPackage
+
+        override fun getApplicationContext(): Context = this
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun createAttributionContext(attributionTag: String?): Context = this
+
+        @RequiresApi(Build.VERSION_CODES.S)
+        override fun getAttributionSource(): AttributionSource {
+            return AttributionSource.Builder(Process.myUid())
+                .setPackageName(shellPackage)
+                .build()
+        }
     }
 
     companion object {
