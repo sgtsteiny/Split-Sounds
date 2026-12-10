@@ -63,7 +63,6 @@ fun SettingsPermissionsUpdatesSheet(
     updateState: UpdateCheckState,
     onDismiss: () -> Unit,
     onPinQuickTile: () -> Unit,
-    onToggleShowInactiveInTile: (Boolean) -> Unit,
     onToggleSliderHaptics: (Boolean) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
@@ -78,7 +77,7 @@ fun SettingsPermissionsUpdatesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         LazyColumn(
@@ -86,7 +85,7 @@ fun SettingsPermissionsUpdatesSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "sheet_title") {
                 Row(
@@ -96,11 +95,11 @@ fun SettingsPermissionsUpdatesSheet(
                 ) {
                     Column {
                         Text(
-                            text = "Settings, Permissions & Updates",
+                            text = "Settings",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = "Split Sounds v${BuildConfig.VERSION_NAME}",
+                            text = "v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -109,7 +108,7 @@ fun SettingsPermissionsUpdatesSheet(
                 }
             }
 
-            // Section 1: GitHub Releases & In-App Update Checker
+            // Section 1: Updates
             item(key = "github_updates_card") {
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -132,7 +131,7 @@ fun SettingsPermissionsUpdatesSheet(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "GitHub Releases & Updates",
+                                text = "Updates",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -141,7 +140,7 @@ fun SettingsPermissionsUpdatesSheet(
                         OutlinedTextField(
                             value = repoInput,
                             onValueChange = { repoInput = it },
-                            label = { Text("GitHub Repository (owner/repo)") },
+                            label = { Text("GitHub Repository") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             trailingIcon = {
@@ -164,18 +163,10 @@ fun SettingsPermissionsUpdatesSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Auto-check on app launch",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "Queries latest public release tag automatically",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = "Auto-check on launch",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                             Switch(
                                 checked = preferences.autoCheckUpdates,
                                 onCheckedChange = onToggleAutoCheckUpdates,
@@ -183,7 +174,6 @@ fun SettingsPermissionsUpdatesSheet(
                             )
                         }
 
-                        // Live update status box
                         UpdateStatusBox(
                             updateState = updateState,
                             onOpenUrl = onOpenUrl,
@@ -236,12 +226,6 @@ fun SettingsPermissionsUpdatesSheet(
                                 Text("GitHub")
                             }
                         }
-
-                        Text(
-                            text = "Release tip: Keep ${preferences.githubRepoSlug} Public, publish a Release tagged higher than v${BuildConfig.VERSION_NAME} (e.g. v1.0.1), and attach the new .apk asset.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
@@ -285,44 +269,17 @@ fun SettingsPermissionsUpdatesSheet(
                         ) {
                             Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Add Split Sounds to Quick Settings Shade")
+                            Text("Pin Quick Tile")
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Show inactive streams in tile sheet", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "When off, only playing streams appear first with a quick expand toggle",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = preferences.showInactiveInTile,
-                                onCheckedChange = onToggleShowInactiveInTile,
-                                modifier = Modifier.testTag("tile_show_inactive_switch"),
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Haptic slider detents", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "Subtle Pixel vibration at mute (0%) and max (100%)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text("Haptic slider detents", style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = preferences.sliderHapticsEnabled,
                                 onCheckedChange = onToggleSliderHaptics,
@@ -333,7 +290,7 @@ fun SettingsPermissionsUpdatesSheet(
                 }
             }
 
-            // Section 3: Permissions & Privacy (Plain-English explanations for every permission)
+            // Section 3: Permissions
             item(key = "permissions_card") {
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -361,7 +318,7 @@ fun SettingsPermissionsUpdatesSheet(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = "Permissions & Why Needed",
+                                    text = "Permissions",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -428,7 +385,7 @@ fun SettingsPermissionsUpdatesSheet(
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         modifier = Modifier.testTag("grant_perm_${item.id}"),
                                     ) {
-                                        Text("Grant Permission")
+                                        Text("Grant")
                                     }
                                 }
                             }
@@ -466,17 +423,10 @@ private fun UpdateStatusBox(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.tertiary,
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "You're up to date (${updateState.latestTag})",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = "Installed v${updateState.currentVersion} matches the latest GitHub release.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Up to date (${updateState.latestTag})",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                 }
             }
         }
@@ -498,11 +448,13 @@ private fun UpdateStatusBox(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
-                    Text(
-                        text = updateState.releaseNotes.take(360),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
-                    )
+                    if (updateState.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = updateState.releaseNotes.take(280),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onOpenUrl(updateState.preferredUpdateUrl) },
@@ -517,7 +469,7 @@ private fun UpdateStatusBox(
                         }
                         if (updateState.apkDownloadUrl != null) {
                             TextButton(onClick = { onOpenUrl(updateState.htmlUrl) }) {
-                                Text("Release Notes")
+                                Text("Notes")
                             }
                         }
                     }
@@ -535,17 +487,10 @@ private fun UpdateStatusBox(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "No releases published yet",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = "Repository ${updateState.repoSlug} has no published GitHub Release yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "No releases yet",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     TextButton(onClick = { onOpenUrl(updateState.releasesPageUrl) }) {
                         Text("Releases")
                     }

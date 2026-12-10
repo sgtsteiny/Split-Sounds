@@ -4,8 +4,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
+import android.service.quicksettings.TileService
 import com.example.BuildConfig
+import com.example.tile.SplitSoundsTileService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -112,9 +115,10 @@ class ShizukuRoutingManager(private val context: Context) {
                     } else {
                         computeBaseAvailability(current.isShizukuInstalled, current.isBinderAlive, current.hasPermission)
                     },
-                    lastDiagnosticMessage = "Shizuku routing worker disconnected.",
+                    lastDiagnosticMessage = "Shizuku worker disconnected.",
                 )
             }
+            notifyQuickTileChanged()
         }
     }
 
@@ -141,9 +145,10 @@ class ShizukuRoutingManager(private val context: Context) {
                 } else {
                     ShizukuAvailability.NOT_INSTALLED
                 },
-                lastDiagnosticMessage = "Shizuku service stopped.",
+                lastDiagnosticMessage = "Shizuku stopped.",
             )
         }
+        notifyQuickTileChanged()
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -185,17 +190,11 @@ class ShizukuRoutingManager(private val context: Context) {
         }
 
         val diagnostic = when (nextAvailability) {
-            ShizukuAvailability.NOT_INSTALLED ->
-                "Shizuku not installed. On Pixel Android 16, install the latest Shizuku APK from GitHub Releases (not Google Play)."
-            ShizukuAvailability.NOT_RUNNING ->
-                "Shizuku is installed but not running. Start Shizuku via Wireless Debugging (any Wi-Fi) or USB cable."
-            ShizukuAvailability.NEEDS_PERMISSION ->
-                "Shizuku is running! Tap Authorize to unlock Exclusive Bluetooth Split."
-            ShizukuAvailability.READY ->
-                if (userService != null) "Shizuku ready • Pick 1 Bluetooth app and enable Exclusive Split."
-                else "Shizuku ready • Tap Enable Split Audio to activate."
-            ShizukuAvailability.ACTIVE ->
-                "Exclusive Split active (${current.activeStrategyLabel}): ${current.activeRouteSummary}"
+            ShizukuAvailability.NOT_INSTALLED -> "Shizuku not installed"
+            ShizukuAvailability.NOT_RUNNING -> "Shizuku not running"
+            ShizukuAvailability.NEEDS_PERMISSION -> "Authorization required"
+            ShizukuAvailability.READY -> "Ready"
+            ShizukuAvailability.ACTIVE -> current.activeRouteSummary
             ShizukuAvailability.ERROR -> current.lastDiagnosticMessage
         }
 
@@ -213,6 +212,7 @@ class ShizukuRoutingManager(private val context: Context) {
         if (binderAlive && granted && userService == null) {
             ensureUserServiceBindAsync()
         }
+        notifyQuickTileChanged()
     }
 
     fun requestPermission(): Boolean {
@@ -290,12 +290,13 @@ class ShizukuRoutingManager(private val context: Context) {
                     activeRouteSummary = summary,
                     activeStrategyLabel = strategy,
                     multiSoundIgnoredPackages = ignoredNow,
-                    lastDiagnosticMessage = "Exclusive Split active ($strategy): $summary",
+                    lastDiagnosticMessage = "$strategy: $summary",
                 )
             }
+            notifyQuickTileChanged()
             Result.success(summary)
         } else {
-            val errDetail = rawResponse.removePrefix("ERR|").ifBlank { "Android rejected AudioPolicy registration." }
+            val errDetail = rawResponse.removePrefix("ERR|").ifBlank { "AudioPolicy registration failed." }
             _state.update {
                 it.copy(
                     availability = ShizukuAvailability.ERROR,
@@ -307,6 +308,7 @@ class ShizukuRoutingManager(private val context: Context) {
                     lastDiagnosticMessage = errDetail,
                 )
             }
+            notifyQuickTileChanged()
             Result.failure(IllegalStateException(errDetail))
         }
     }
@@ -328,10 +330,11 @@ class ShizukuRoutingManager(private val context: Context) {
                 activeRoutePackages = emptySet(),
                 activeRouteSummary = "",
                 activeStrategyLabel = "",
-                lastDiagnosticMessage = "Split Audio stopped. All apps returned to normal Pixel Bluetooth routing.",
+                lastDiagnosticMessage = "Split Audio off",
             )
         }
-        Result.success("Split Audio stopped")
+        notifyQuickTileChanged()
+        Result.success("Split Audio off")
     }
 
     suspend fun setMultiSoundIgnore(packageName: String, ignore: Boolean): Result<String> =
@@ -478,6 +481,17 @@ class ShizukuRoutingManager(private val context: Context) {
         !binderAlive -> ShizukuAvailability.NOT_RUNNING
         !hasPermission -> ShizukuAvailability.NEEDS_PERMISSION
         else -> ShizukuAvailability.READY
+    }
+
+    private fun notifyQuickTileChanged() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching {
+                TileService.requestListeningState(
+                    context,
+                    ComponentName(context, SplitSoundsTileService::class.java),
+                )
+            }
+        }
     }
 
     companion object {

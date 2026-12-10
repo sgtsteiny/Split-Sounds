@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Split Sounds</string>
     <string name="qs_tile_label">Split Sounds</string>
-    <string name="qs_tile_subtitle_idle">Audio Mixer</string>
+    <string name="qs_tile_subtitle_idle">Off</string>
     <string name="nav_mixer">Mixer</string>
     <string name="nav_routing">Routing</string>
     <string name="nav_devices">Devices</string>
@@ -12,8 +12,4 @@
     <string name="action_check_updates">Check for Updates</string>
     <string name="action_open_github">Open GitHub</string>
     <string name="action_download_update">Download Update</string>
-    <string name="bridge_notification_channel_name">Audio Capture Bridge</string>
-    <string name="bridge_notification_channel_desc">Shown only while Split Sounds is actively routing captured app audio to another output device.</string>
-    <string name="bridge_notification_title">Split Sounds Bridge Active</string>
-    <string name="bridge_notification_stop">Stop Bridge</string>
 </resources>

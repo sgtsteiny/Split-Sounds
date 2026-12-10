@@ -27,7 +27,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     private var activePolicy: Any? = null
 
     @Volatile
-    private var overriddenMediaStrategy: Any? = null
+    private var overriddenStrategies: List<Any> = emptyList()
 
     @Volatile
     private var activeStrategy: String = "Idle"
@@ -226,7 +226,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
     override fun getDiagnosticSummary(): String {
         val uid = Process.myUid()
-        val policyActive = activePolicy != null || overriddenMediaStrategy != null
+        val policyActive = activePolicy != null || overriddenStrategies.isNotEmpty()
         return buildString {
             appendLine("Shizuku Process UID: $uid (${if (uid == 0) "root" else if (uid == 2000) "shell" else "other"})")
             appendLine("Android SDK: ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})")
@@ -308,7 +308,13 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 AudioAttributes.USAGE_MEDIA,
                 AudioAttributes.USAGE_GAME,
                 AudioAttributes.USAGE_UNKNOWN,
+                AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+                AudioAttributes.USAGE_ASSISTANT,
+                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
                 AudioAttributes.USAGE_NOTIFICATION,
+                AudioAttributes.USAGE_NOTIFICATION_EVENT,
+                AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT,
+                AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_DELAYED,
             )
             speakerUsages.forEach { usage ->
                 val attr = AudioAttributes.Builder().setUsage(usage).build()
@@ -364,12 +370,21 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
             val getStrategiesMethod = AudioManager::class.java.getMethod("getAudioProductStrategies")
             val strategies = getStrategiesMethod.invoke(null) as? List<*> ?: emptyList<Any>()
-            val mediaAttr = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
-            val supportsMethod = strategyClass.getMethod("supportsAudioAttributes", AudioAttributes::class.java)
+            val targetAttrs = listOf(
+                AudioAttributes.USAGE_MEDIA,
+                AudioAttributes.USAGE_GAME,
+                AudioAttributes.USAGE_NOTIFICATION,
+                AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+            ).map { AudioAttributes.Builder().setUsage(it).build() }
 
-            val mediaStrategy = strategies.firstOrNull { strat ->
-                strat != null && (supportsMethod.invoke(strat, mediaAttr) as? Boolean == true)
-            } ?: return false to "Could not locate MEDIA AudioProductStrategy"
+            val supportsMethod = strategyClass.getMethod("supportsAudioAttributes", AudioAttributes::class.java)
+            val matchedStrategies = strategies.filterNotNull().filter { strat ->
+                targetAttrs.any { attr -> supportsMethod.invoke(strat, attr) as? Boolean == true }
+            }.distinct()
+
+            if (matchedStrategies.isEmpty()) {
+                return false to "Could not locate MEDIA AudioProductStrategy"
+            }
 
             val roleOutput = readStaticIntField(deviceAttrClass, "ROLE_OUTPUT", 2)
             val speakerAttr = runCatching {
@@ -387,11 +402,17 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 strategyClass,
                 deviceAttrClass,
             )
-            val strategyApplied = setPreferredMethod.invoke(audioManager, mediaStrategy, speakerAttr) as? Boolean ?: false
-            if (!strategyApplied) {
+            val appliedStrategies = mutableListOf<Any>()
+            matchedStrategies.forEach { strat ->
+                val ok = runCatching {
+                    setPreferredMethod.invoke(audioManager, strat, speakerAttr) as? Boolean ?: false
+                }.getOrDefault(false)
+                if (ok) appliedStrategies.add(strat)
+            }
+            if (appliedStrategies.isEmpty()) {
                 return false to "setPreferredDeviceForStrategy(SPEAKER) returned false"
             }
-            overriddenMediaStrategy = mediaStrategy
+            overriddenStrategies = appliedStrategies
 
             // Now bind the single selected app UID to Connected Bluetooth
             val singleBtRoutes = listOf(Triple(btAppUid, btDevice, "Bluetooth App"))
@@ -573,15 +594,18 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     }
 
     private fun clearStrategyOverrideInternal(audioManager: AudioManager?) {
-        val strat = overriddenMediaStrategy ?: return
+        val strategies = overriddenStrategies
+        if (strategies.isEmpty()) return
         if (audioManager != null) {
             runCatching {
                 val strategyClass = Class.forName("android.media.audiopolicy.AudioProductStrategy")
-                AudioManager::class.java.getMethod("removePreferredDeviceForStrategy", strategyClass)
-                    .invoke(audioManager, strat)
+                val removeMethod = AudioManager::class.java.getMethod("removePreferredDeviceForStrategy", strategyClass)
+                strategies.forEach { strat ->
+                    runCatching { removeMethod.invoke(audioManager, strat) }
+                }
             }
         }
-        overriddenMediaStrategy = null
+        overriddenStrategies = emptyList()
     }
 
     private fun clearSplitRoutesInternal(audioManager: AudioManager? = null) {

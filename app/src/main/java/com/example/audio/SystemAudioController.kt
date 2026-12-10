@@ -47,7 +47,6 @@ class SystemAudioController(private val context: Context) {
     val activeStreamKinds: StateFlow<Set<AudioStreamKind>> = _activeStreamKinds.asStateFlow()
 
     private val savedVolumesBeforeMute = mutableMapOf<AudioStreamKind, Int>()
-    private var selectedBridgeDeviceId: Int? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -172,7 +171,6 @@ class SystemAudioController(private val context: Context) {
                     isBluetooth = isBt,
                     isCommunicationCapable = isCommunicationDeviceType(info.type),
                     isActiveCommunication = activeCommId != null && activeCommId == info.id,
-                    isBridgeTarget = false,
                     address = address,
                 )
             }
@@ -184,35 +182,7 @@ class SystemAudioController(private val context: Context) {
                     .thenBy { it.name },
             )
 
-        // Ensure we have a sensible default bridge target (prefer Bluetooth A2DP/LE if connected, else Speaker)
-        val currentTargetId = AudioBridgeStateHolder.state.value.targetDeviceId ?: selectedBridgeDeviceId
-        val validTarget = mapped.firstOrNull { it.id == currentTargetId }
-            ?: mapped.firstOrNull { it.isBluetooth }
-            ?: mapped.firstOrNull { it.type == AudioOutputType.BUILTIN_SPEAKER }
-            ?: mapped.firstOrNull()
-
-        if (validTarget != null) {
-            selectedBridgeDeviceId = validTarget.id
-            if (!AudioBridgeStateHolder.state.value.isRunning) {
-                AudioBridgeStateHolder.setTargetSelection(validTarget.id, validTarget.name)
-            }
-        }
-
-        _outputDevices.value = mapped.map { device ->
-            device.copy(isBridgeTarget = validTarget != null && device.id == validTarget.id)
-        }
-    }
-
-    fun selectBridgeTargetDevice(deviceId: Int): AudioOutputDevice? {
-        selectedBridgeDeviceId = deviceId
-        val chosen = _outputDevices.value.firstOrNull { it.id == deviceId }
-        if (chosen != null) {
-            AudioBridgeStateHolder.setTargetSelection(chosen.id, chosen.name)
-            _outputDevices.value = _outputDevices.value.map {
-                it.copy(isBridgeTarget = it.id == chosen.id)
-            }
-        }
-        return chosen
+        _outputDevices.value = mapped
     }
 
     fun setStreamVolume(kind: AudioStreamKind, newVolume: Int): String? {
@@ -298,7 +268,7 @@ class SystemAudioController(private val context: Context) {
         } else {
             audioManager.clearCommunicationDevice()
             refreshOutputDevices()
-            "Selected device is media-only; set as Capture Bridge target instead."
+            "Media-only output; call audio kept on default."
         }
     }
 
@@ -422,28 +392,8 @@ class SystemAudioController(private val context: Context) {
         }
     }
 
-    fun hasRecordAudioPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun hasNotificationPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-    }
-
     fun buildPermissionDescriptions(): List<PermissionInfoItem> {
         val btGranted = hasBluetoothPermission()
-        val audioGranted = hasRecordAudioPermission()
-        val notifGranted = hasNotificationPermission()
         return listOf(
             PermissionInfoItem(
                 id = "bluetooth",
@@ -452,39 +402,17 @@ class SystemAudioController(private val context: Context) {
                 } else {
                     null
                 },
-                title = "Nearby Bluetooth Devices",
-                whyNeeded = "Lets Split Sounds read the friendly names (like Pixel Buds Pro or Car Audio) of your paired and connected Bluetooth audio outputs.",
+                title = "Bluetooth Devices",
+                whyNeeded = "Reads connected Bluetooth device names.",
                 isRuntime = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 isGranted = btGranted,
                 statusBadge = if (btGranted) "Granted" else "Optional",
             ),
             PermissionInfoItem(
-                id = "record_audio",
-                permission = Manifest.permission.RECORD_AUDIO,
-                title = "Internal Audio Playback Capture",
-                whyNeeded = "Required by Android's AudioPlaybackCapture API only while you run the Capture Bridge to route another app's playback to a chosen Bluetooth device or speaker. Split Sounds never records your microphone.",
-                isRuntime = true,
-                isGranted = audioGranted,
-                statusBadge = if (audioGranted) "Granted" else "Bridge Only",
-            ),
-            PermissionInfoItem(
-                id = "notifications",
-                permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.POST_NOTIFICATIONS
-                } else {
-                    null
-                },
-                title = "Active Bridge Status Indicator",
-                whyNeeded = "Android requires a visible system indicator only while an Audio Capture Bridge session is actively running. No persistent notifications are shown during normal Quick Settings tile use.",
-                isRuntime = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-                isGranted = notifGranted,
-                statusBadge = if (notifGranted) "Granted" else "Bridge Only",
-            ),
-            PermissionInfoItem(
                 id = "audio_settings",
                 permission = null,
-                title = "Audio Stream & Route Control",
-                whyNeeded = "Adjusts live system stream volumes (Media, Ring, Notifications, Alarms, Calls) and switches communication output routes.",
+                title = "Audio Control",
+                whyNeeded = "Controls volume sliders and call output routing.",
                 isRuntime = false,
                 isGranted = true,
                 statusBadge = "Automatic",
@@ -492,8 +420,8 @@ class SystemAudioController(private val context: Context) {
             PermissionInfoItem(
                 id = "internet",
                 permission = null,
-                title = "Network Access (Update Checks)",
-                whyNeeded = "Used strictly to check GitHub Releases on your configured repository (sgtsteiny/Split-Sounds) for newer app versions. No analytics or telemetry are sent.",
+                title = "Network Access",
+                whyNeeded = "Checks GitHub Releases for app updates.",
                 isRuntime = false,
                 isGranted = true,
                 statusBadge = "Automatic",

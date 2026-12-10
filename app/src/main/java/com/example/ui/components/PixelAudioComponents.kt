@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -278,120 +277,6 @@ fun PixelVolumePillSlider(
     }
 }
 
-/**
- * Dedicated Pixel Pill Slider for the live Audio Capture Bridge PCM Gain (0%–150%).
- */
-@Composable
-fun BridgeGainPillSlider(
-    gainPercent: Int,
-    liveAudioLevel: Float,
-    targetDeviceName: String,
-    hapticsEnabled: Boolean,
-    onGainChange: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val haptics = LocalHapticFeedback.current
-    var trackWidthPx by remember { mutableFloatStateOf(1f) }
-    val fraction = (gainPercent / 150f).coerceIn(0f, 1f)
-    val animatedFraction by animateFloatAsState(
-        targetValue = fraction,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "bridge_gain_fraction",
-    )
-
-    fun mapOffset(x: Float) {
-        val ratio = (x / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val next = (ratio * 150f).roundToInt()
-        if (next != gainPercent) {
-            if (hapticsEnabled && (next == 0 || next == 100 || next == 150)) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onGainChange(next)
-        }
-    }
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = "Bridge → $targetDeviceName",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = "${gainPercent}%",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.tertiary,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f))
-                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(hapticsEnabled) {
-                    detectTapGestures { mapOffset(it.x) }
-                }
-                .pointerInput(hapticsEnabled) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        mapOffset(change.position.x)
-                    }
-                }
-                .testTag("bridge_gain_slider"),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(animatedFraction.coerceAtLeast(0.12f))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.tertiary),
-            )
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = "Bridge gain",
-                    tint = MaterialTheme.colorScheme.onTertiary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            // Subtle live RMS meter overlay at right edge
-            LiveAudioLevelMeter(
-                level = liveAudioLevel,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 16.dp)
-                    .size(width = 36.dp, height = 16.dp),
-            )
-        }
-    }
-}
-
 @Composable
 fun AnimatedEqualizerBars(
     color: Color,
@@ -433,57 +318,24 @@ fun AnimatedEqualizerBars(
 }
 
 @Composable
-fun LiveAudioLevelMeter(
-    level: Float,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    val animated by animateFloatAsState(
-        targetValue = level.coerceIn(0.08f, 1f),
-        animationSpec = tween(durationMillis = 90),
-        label = "rms_meter",
-    )
-    Canvas(modifier = modifier) {
-        val bars = 5
-        val gap = 3.dp.toPx()
-        val barWidth = (size.width - gap * (bars - 1)) / bars
-        for (i in 0 until bars) {
-            val weight = when (i) {
-                2 -> 1.0f
-                1, 3 -> 0.78f
-                else -> 0.52f
-            }
-            val barH = (size.height * animated * weight).coerceAtLeast(3.dp.toPx())
-            val x = i * (barWidth + gap)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, (size.height - barH) / 2f),
-                size = Size(barWidth, barH),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-            )
-        }
-    }
-}
-
-@Composable
 fun OutputDeviceChip(
     device: AudioOutputDevice,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val selected = device.isBridgeTarget
-    val bgColor = if (selected) {
+    val highlight = device.isBluetooth
+    val bgColor = if (highlight) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val contentColor = if (selected) {
+    val contentColor = if (highlight) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    val borderColor = if (highlight) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     } else {
         Color.Transparent
     }
@@ -517,7 +369,7 @@ fun OutputDeviceChip(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (selected) "Selected Target" else device.type.label,
+                    text = device.type.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor.copy(alpha = 0.78f),
                     maxLines = 1,

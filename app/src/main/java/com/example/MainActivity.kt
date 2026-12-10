@@ -1,15 +1,9 @@
 package com.example
 
-import android.Manifest
-import android.app.Activity
 import android.app.StatusBarManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -25,13 +19,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -46,10 +38,8 @@ import androidx.compose.material.icons.rounded.DevicesOther
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,7 +52,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -75,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -138,12 +126,7 @@ class MainActivity : ComponentActivity() {
                     onOpenExternalUrl = { url -> openUrlInBrowser(url) },
                     onOpenAppSettings = { openAppInfoSettings() },
                     onOpenTargetApp = { pkg -> launchInstalledApp(pkg) },
-                    onOpenShizukuApp = { openShizukuOrStore() },
-                    onCopyCommand = { text, toast -> copyToClipboard(text, toast) },
-                    onOpenDeveloperOptions = { openDeveloperOptions() },
-                    onOpenTilePreview = {
-                        startActivity(Intent(this, QuickMixerSheetActivity::class.java))
-                    },
+                    onOpenShizukuApp = { openShizukuOrGitHub() },
                 )
             }
         }
@@ -164,17 +147,14 @@ class MainActivity : ComponentActivity() {
                 mainExecutor,
             ) { resultCode ->
                 val message = when (resultCode) {
-                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
-                        "Split Sounds tile added to Quick Settings!"
-                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                        "Split Sounds tile is already in your Quick Settings shade."
-                    else ->
-                        "You can add the Split Sounds tile anytime by editing your Quick Settings shade."
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Quick tile added."
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Quick tile already added."
+                    else -> "Add Split Sounds from Quick Settings edit."
                 }
                 viewModel.postMessage(message)
             }
         } else {
-            viewModel.postMessage("Swipe down twice, tap Edit, and drag Split Sounds into Quick Settings.")
+            viewModel.postMessage("Add Split Sounds from Quick Settings edit.")
         }
     }
 
@@ -190,7 +170,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure {
-            viewModel.postMessage("No browser available to open $url")
+            viewModel.postMessage("Unable to open link.")
         }
     }
 
@@ -209,26 +189,11 @@ class MainActivity : ComponentActivity() {
         if (launchIntent != null) {
             startActivity(launchIntent)
         } else {
-            viewModel.postMessage("Could not launch selected app.")
+            viewModel.postMessage("Could not launch app.")
         }
     }
 
-    private fun copyToClipboard(command: String, confirmation: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Split Sounds Command", command))
-        viewModel.postMessage(confirmation)
-    }
-
-    private fun openDeveloperOptions() {
-        runCatching {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-        }.onFailure {
-            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-            viewModel.postMessage("Enable Developer Options in Settings → About phone → tap Build number 7 times.")
-        }
-    }
-
-    private fun openShizukuOrStore() {
+    private fun openShizukuOrGitHub() {
         val launchIntent = packageManager.getLaunchIntentForPackage(ShizukuRoutingManager.SHIZUKU_PACKAGE_NAME)
         if (launchIntent != null) {
             startActivity(launchIntent)
@@ -249,20 +214,14 @@ private fun SplitSoundsMainScreen(
     onOpenAppSettings: () -> Unit,
     onOpenTargetApp: (String) -> Unit,
     onOpenShizukuApp: () -> Unit,
-    onCopyCommand: (String, String) -> Unit,
-    onOpenDeveloperOptions: () -> Unit,
-    onOpenTilePreview: () -> Unit,
 ) {
-    val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val streams by viewModel.streams.collectAsStateWithLifecycle()
     val outputDevices by viewModel.outputDevices.collectAsStateWithLifecycle()
-    val bridgeState by viewModel.bridgeState.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
     val shizukuDiagnostics by viewModel.shizukuDiagnostics.collectAsStateWithLifecycle()
-    val rules by viewModel.rules.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -272,72 +231,12 @@ private fun SplitSoundsMainScreen(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showBridgePermissionRationale by remember { mutableStateOf(false) }
-    var pendingStartBridgeAfterPerms by remember { mutableStateOf(false) }
-
-    val projectionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            viewModel.startBridgeWithProjection(result.resultCode, data)
-        } else {
-            viewModel.postMessage("Audio capture consent was cancelled.")
-        }
-    }
-
-    fun launchMediaProjectionConsent() {
-        val mpManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(mpManager.createScreenCaptureIntent())
-    }
 
     val singlePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         viewModel.refreshAll()
-        if (granted) {
-            viewModel.postMessage("Permission granted.")
-        } else {
-            viewModel.postMessage("Permission denied—you can grant it anytime in Settings.")
-        }
-    }
-
-    val bridgePermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        viewModel.refreshPermissions()
-        val recordGranted = grants[Manifest.permission.RECORD_AUDIO] == true || viewModel.hasRecordAudioPermission()
-        if (recordGranted && pendingStartBridgeAfterPerms) {
-            pendingStartBridgeAfterPerms = false
-            launchMediaProjectionConsent()
-        } else if (!recordGranted) {
-            pendingStartBridgeAfterPerms = false
-            viewModel.postMessage("Internal audio capture permission is needed to run the Bridge.")
-        }
-    }
-
-    fun triggerBridgeStartFlow(
-        sourceLabel: String,
-        sourcePackageName: String? = null,
-        preferredDeviceName: String? = null,
-    ) {
-        val ready = viewModel.prepareBridgeStart(
-            sourceAppLabel = sourceLabel,
-            sourcePackageName = sourcePackageName,
-            preferredDeviceName = preferredDeviceName,
-        )
-        if (!ready) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            viewModel.postMessage("Audio Playback Capture Bridge requires Android 10 or newer.")
-            return
-        }
-        val needsRecord = !viewModel.hasRecordAudioPermission()
-        val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !viewModel.hasNotificationPermission()
-        if (needsRecord || needsNotif) {
-            showBridgePermissionRationale = true
-        } else {
-            launchMediaProjectionConsent()
-        }
+        viewModel.postMessage(if (granted) "Permission granted." else "Permission denied.")
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -368,7 +267,7 @@ private fun SplitSoundsMainScreen(
                                     .size(10.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (bridgeState.isRunning || shizukuState.availability == ShizukuAvailability.ACTIVE) {
+                                        if (shizukuState.availability == ShizukuAvailability.ACTIVE) {
                                             MaterialTheme.colorScheme.tertiary
                                         } else {
                                             MaterialTheme.colorScheme.primary
@@ -487,18 +386,14 @@ private fun SplitSoundsMainScreen(
                             MixerScreen(
                                 streams = streams,
                                 outputDevices = outputDevices,
-                                bridgeState = bridgeState,
                                 shizukuState = shizukuState,
                                 preferences = preferences,
-                                hasBluetoothPermission = viewModel.hasBluetoothPermission(),
                                 updateState = updateState,
                                 updateBannerDismissed = updateBannerDismissed,
                                 onVolumeChange = viewModel::setStreamVolume,
                                 onToggleMute = viewModel::toggleStreamMute,
-                                onBridgeGainChange = viewModel::setBridgeGain,
-                                onSelectOutputDevice = viewModel::selectBridgeTargetDevice,
-                                onStartBridge = { triggerBridgeStartFlow("Captured App Audio") },
-                                onStopBridge = viewModel::stopBridge,
+                                onAuthorizeShizuku = viewModel::requestShizukuPermission,
+                                onStartTrueSplit = viewModel::startTrueSplitRouting,
                                 onStopTrueSplit = viewModel::stopTrueSplitRouting,
                                 onOpenRoutingTab = {
                                     navController.navigate(ROUTE_ROUTING) {
@@ -509,15 +404,7 @@ private fun SplitSoundsMainScreen(
                                         restoreState = true
                                     }
                                 },
-                                onRequestPinTile = onPinQuickSettingsTile,
-                                onRequestBluetoothPermission = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        singlePermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                                    }
-                                },
-                                onDismissSetupBanner = viewModel::dismissSetupBanner,
                                 onOpenBluetoothSettings = onOpenBluetoothSettings,
-                                onOpenQuickPreviewSheet = onOpenTilePreview,
                                 onRefreshDevices = viewModel::refreshAll,
                                 onDownloadUpdate = onOpenExternalUrl,
                                 onDismissUpdateBanner = viewModel::dismissUpdateBanner,
@@ -527,22 +414,12 @@ private fun SplitSoundsMainScreen(
                         composable(ROUTE_ROUTING) {
                             RoutingRulesScreen(
                                 preferences = preferences,
-                                rules = rules,
                                 installedApps = installedApps,
                                 outputDevices = outputDevices,
-                                bridgeState = bridgeState,
                                 shizukuState = shizukuState,
                                 shizukuDiagnostics = shizukuDiagnostics,
                                 onSelectBluetoothApp = viewModel::selectBluetoothExclusiveApp,
                                 onToggleAutoMultiSound = viewModel::setAutoMultiSoundProtection,
-                                onLaunchBridgeForApp = { label, pkg, target ->
-                                    triggerBridgeStartFlow(
-                                        sourceLabel = label,
-                                        sourcePackageName = pkg,
-                                        preferredDeviceName = target,
-                                    )
-                                },
-                                onStopBridge = viewModel::stopBridge,
                                 onAuthorizeShizuku = viewModel::requestShizukuPermission,
                                 onStartTrueSplit = viewModel::startTrueSplitRouting,
                                 onStopTrueSplit = viewModel::stopTrueSplitRouting,
@@ -552,8 +429,6 @@ private fun SplitSoundsMainScreen(
                                 onOpenShizukuApp = onOpenShizukuApp,
                                 onOpenTargetApp = onOpenTargetApp,
                                 onRefreshApps = viewModel::refreshInstalledApps,
-                                onCopyCommand = onCopyCommand,
-                                onOpenDeveloperOptions = onOpenDeveloperOptions,
                                 onOpenExternalUrl = onOpenExternalUrl,
                             )
                         }
@@ -562,7 +437,6 @@ private fun SplitSoundsMainScreen(
                             DevicesProfilesScreen(
                                 outputDevices = outputDevices,
                                 profiles = profiles,
-                                onSelectBridgeTarget = viewModel::selectBridgeTargetDevice,
                                 onSetCommunicationOutput = viewModel::setCommunicationOutput,
                                 onPlayTestChime = viewModel::playTestChime,
                                 onOpenBluetoothSettings = onOpenBluetoothSettings,
@@ -577,69 +451,6 @@ private fun SplitSoundsMainScreen(
         }
     }
 
-    // Contextual pre-prompt explanation for Bridge permissions
-    if (showBridgePermissionRationale) {
-        AlertDialog(
-            onDismissRequest = { showBridgePermissionRationale = false },
-            title = { Text("Permissions for Audio Bridge") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "To capture playback from another app and route it to your selected Bluetooth device or phone speaker, Android requires:",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = "• Internal Audio Capture (RECORD_AUDIO): Used strictly with Android's AudioPlaybackCapture API to read app audio streams—Split Sounds never records your microphone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        Text(
-                            text = "• Active Bridge Indicator (POST_NOTIFICATIONS): Required by Android only while the Capture Bridge is running so you can see and stop it anytime.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = "Next, Android will ask which app (or full device audio) you want to capture.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showBridgePermissionRationale = false
-                        pendingStartBridgeAfterPerms = true
-                        val toRequest = buildList {
-                            if (!viewModel.hasRecordAudioPermission()) {
-                                add(Manifest.permission.RECORD_AUDIO)
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !viewModel.hasNotificationPermission()) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }
-                        if (toRequest.isEmpty()) {
-                            pendingStartBridgeAfterPerms = false
-                            launchMediaProjectionConsent()
-                        } else {
-                            bridgePermissionsLauncher.launch(toRequest.toTypedArray())
-                        }
-                    },
-                    modifier = Modifier.testTag("confirm_bridge_permissions_button"),
-                ) {
-                    Text("Continue")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBridgePermissionRationale = false }) {
-                    Text("Not Now")
-                }
-            },
-        )
-    }
-
     if (showSettingsSheet) {
         SettingsPermissionsUpdatesSheet(
             preferences = preferences,
@@ -647,7 +458,6 @@ private fun SplitSoundsMainScreen(
             updateState = updateState,
             onDismiss = { showSettingsSheet = false },
             onPinQuickTile = onPinQuickSettingsTile,
-            onToggleShowInactiveInTile = viewModel::setShowInactiveInTile,
             onToggleSliderHaptics = viewModel::setSliderHapticsEnabled,
             onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
             onSaveGithubRepo = viewModel::updateGithubRepoSlug,

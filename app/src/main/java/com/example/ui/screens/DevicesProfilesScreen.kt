@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
@@ -71,7 +70,6 @@ private fun profileIcon(key: String): ImageVector = when (key) {
 fun DevicesProfilesScreen(
     outputDevices: List<AudioOutputDevice>,
     profiles: List<SoundProfileEntity>,
-    onSelectBridgeTarget: (AudioOutputDevice) -> Unit,
     onSetCommunicationOutput: (AudioOutputDevice) -> Unit,
     onPlayTestChime: (AudioOutputDevice) -> Unit,
     onOpenBluetoothSettings: () -> Unit,
@@ -93,18 +91,11 @@ fun DevicesProfilesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text(
-                        text = "Hardware Audio Outputs",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Test-chime any output to verify physical routing",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "Outputs",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 FilledTonalButton(
                     onClick = onOpenBluetoothSettings,
                     shape = RoundedCornerShape(999.dp),
@@ -121,8 +112,8 @@ fun DevicesProfilesScreen(
             Card(
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (device.isBridgeTarget) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    containerColor = if (device.isBluetooth) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     },
@@ -131,111 +122,82 @@ fun DevicesProfilesScreen(
                     .fillMaxWidth()
                     .testTag("device_card_${device.id}"),
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (device.isBluetooth) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (device.isBridgeTarget) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = outputDeviceIcon(device.type),
-                                contentDescription = device.type.label,
-                                tint = if (device.isBridgeTarget) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = device.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = buildString {
-                                    append(device.type.label)
-                                    if (device.isBridgeTarget) append(" • Bridge Target")
-                                    if (device.isActiveCommunication) append(" • Call Active")
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (device.isBridgeTarget) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Selected target",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                        Icon(
+                            imageVector = outputDeviceIcon(device.type),
+                            contentDescription = device.type.label,
+                            tint = if (device.isBluetooth) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = device.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = buildString {
+                                append(device.type.label)
+                                if (device.isActiveCommunication) append(" • Call")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onPlayTestChime(device) },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("test_chime_${device.id}"),
                     ) {
-                        FilledTonalButton(
-                            onClick = { onSelectBridgeTarget(device) },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("set_bridge_target_${device.id}"),
-                        ) {
-                            Text(if (device.isBridgeTarget) "Target Active" else "Use for Bridge")
-                        }
-
-                        OutlinedButton(
-                            onClick = { onPlayTestChime(device) },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("test_chime_${device.id}"),
+                        Icon(
+                            imageVector = Icons.Rounded.PlayCircleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Test")
+                    }
+                    if (device.isCommunicationCapable) {
+                        IconButton(
+                            onClick = { onSetCommunicationOutput(device) },
+                            modifier = Modifier.testTag("route_call_${device.id}"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.PlayCircleOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                imageVector = Icons.Rounded.PhoneInTalk,
+                                contentDescription = "Route call audio to ${device.name}",
+                                tint = if (device.isActiveCommunication) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Test")
-                        }
-
-                        if (device.isCommunicationCapable) {
-                            IconButton(
-                                onClick = { onSetCommunicationOutput(device) },
-                                modifier = Modifier.testTag("route_call_${device.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhoneInTalk,
-                                    contentDescription = "Route call audio to ${device.name}",
-                                    tint = if (device.isActiveCommunication) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
                         }
                     }
                 }
             }
         }
 
-        // Saved Volume & Split Profiles
         item(key = "profiles_header") {
             Row(
                 modifier = Modifier
@@ -244,18 +206,11 @@ fun DevicesProfilesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text(
-                        text = "Quick Sound Profiles",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "One-tap volume & output balance presets",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "Sound Profiles",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 FilledTonalButton(
                     onClick = { showSaveProfileDialog = true },
                     shape = RoundedCornerShape(999.dp),
@@ -281,13 +236,13 @@ fun DevicesProfilesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.secondaryContainer),
                         contentAlignment = Alignment.Center,
@@ -299,21 +254,16 @@ fun DevicesProfilesScreen(
                         )
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
                             text = profile.name,
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = profile.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -348,7 +298,7 @@ fun DevicesProfilesScreen(
                         }
                     }
 
-                    Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = { onApplyProfile(profile) },
                             shape = RoundedCornerShape(999.dp),
@@ -363,7 +313,7 @@ fun DevicesProfilesScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete profile ${profile.name}",
+                                contentDescription = "Delete ${profile.name}",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -380,25 +330,18 @@ fun DevicesProfilesScreen(
         var profileName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSaveProfileDialog = false },
-            title = { Text("Save Current Mix") },
+            title = { Text("Save Profile") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Saves your current Media, Ring, Notification, Alarm volumes, and selected Bridge target as a one-tap profile.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = profileName,
-                        onValueChange = { profileName = it },
-                        placeholder = { Text("e.g. Gym Buds + Silent Alerts") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_name_input"),
-                    )
-                }
+                OutlinedTextField(
+                    value = profileName,
+                    onValueChange = { profileName = it },
+                    placeholder = { Text("Profile name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_name_input"),
+                )
             },
             confirmButton = {
                 Button(

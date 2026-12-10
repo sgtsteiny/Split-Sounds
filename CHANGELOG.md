@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-09
+
+### Fixed
+- **Shizuku Detection Fix**: Registered the official `rikka.shizuku.ShizukuProvider` in `AndroidManifest.xml` so running Shizuku immediately delivers its binder token to Split Sounds instead of stalling on "Waiting for Shizuku".
+- **Exclusive Bluetooth vs. Speaker Separation**: Expanded the Shizuku Phone Speaker exclusion rules and strategy fallback overrides to cover media, games, unknown playback, assistant, sonification, and notifications so non-Bluetooth apps stay strictly on Phone Speakers without bleeding over Bluetooth.
+
+### Changed
+- **Direct Quick Settings Tile Toggle**: Tapping the Pixel Quick Settings tile now highlights the tile and turns Split Audio On; tapping again dims the tile and turns Split Audio Off; holding (long-pressing) the tile opens Split Sounds directly.
+- **Minimal UI**: Stripped setup banners, tutorial tips, and filler copy across Mixer, Routing, Devices, and Settings for clean, minimal Material You cards.
+
+### Removed
+- Removed the legacy Mirror Copy Bridge completely along with four unused permissions (`RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`) and the redundant floating sheet activity.
+
 ## [1.0.3] - 2026-12-09
 
 ### Changed

@@ -110,20 +110,7 @@ data class AudioOutputDevice(
     val isBluetooth: Boolean,
     val isCommunicationCapable: Boolean,
     val isActiveCommunication: Boolean,
-    val isBridgeTarget: Boolean,
     val address: String? = null,
-)
-
-data class BridgeSessionState(
-    val isRunning: Boolean = false,
-    val targetDeviceId: Int? = null,
-    val targetDeviceName: String = "Phone Speaker",
-    val sourceAppLabel: String = "Captured App Audio",
-    val sourcePackageName: String? = null,
-    val isUidIsolated: Boolean = false,
-    val gainPercent: Int = 100,
-    val liveAudioLevel: Float = 0f,
-    val errorMessage: String? = null,
 )
 
 data class InstalledAudioApp(

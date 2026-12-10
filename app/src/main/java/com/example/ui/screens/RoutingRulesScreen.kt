@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,12 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.AlertDialog
@@ -38,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -56,30 +50,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.audio.AudioOutputDevice
-import com.example.audio.BridgeSessionState
 import com.example.audio.InstalledAudioApp
-import com.example.data.local.AppRouteRuleEntity
 import com.example.data.preferences.UserPreferences
 import com.example.shizuku.ShizukuAvailability
 import com.example.shizuku.ShizukuEngineState
 import com.example.shizuku.ShizukuRoutingManager
-import com.example.ui.SplitSoundsViewModel
-import com.example.ui.components.ShizukuActivationAndMultiSoundSheet
+import com.example.ui.components.ShizukuDetailsSheet
 import com.example.ui.components.ShizukuEngineHeroCard
 
 @Composable
 fun RoutingRulesScreen(
     preferences: UserPreferences,
-    rules: List<AppRouteRuleEntity>,
     installedApps: List<InstalledAudioApp>,
     outputDevices: List<AudioOutputDevice>,
-    bridgeState: BridgeSessionState,
     shizukuState: ShizukuEngineState,
     shizukuDiagnostics: String,
     onSelectBluetoothApp: (InstalledAudioApp) -> Unit,
     onToggleAutoMultiSound: (Boolean) -> Unit,
-    onLaunchBridgeForApp: (String, String, String) -> Unit,
-    onStopBridge: () -> Unit,
     onAuthorizeShizuku: () -> Unit,
     onStartTrueSplit: () -> Unit,
     onStopTrueSplit: () -> Unit,
@@ -89,15 +76,11 @@ fun RoutingRulesScreen(
     onOpenShizukuApp: () -> Unit,
     onOpenTargetApp: (String) -> Unit,
     onRefreshApps: () -> Unit,
-    onCopyCommand: (String, String) -> Unit,
-    onOpenDeveloperOptions: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showBtAppPicker by remember { mutableStateOf(false) }
-    var showMirrorAppPicker by remember { mutableStateOf(false) }
-    var showActivationSheet by remember { mutableStateOf(false) }
-    var mirrorFallbackExpanded by remember { mutableStateOf(false) }
+    var showDetailsSheet by remember { mutableStateOf(false) }
 
     val connectedBluetooth = remember(outputDevices) {
         outputDevices.firstOrNull { it.isBluetooth }
@@ -109,7 +92,6 @@ fun RoutingRulesScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Shizuku True Split Engine Hero Card
         item(key = "shizuku_engine_hero") {
             ShizukuEngineHeroCard(
                 shizukuState = shizukuState,
@@ -121,11 +103,10 @@ fun RoutingRulesScreen(
                 onRefreshShizuku = onRefreshShizuku,
                 onOpenShizukuApp = onOpenShizukuApp,
                 onInstallShizukuGitHub = { onOpenExternalUrl(ShizukuRoutingManager.SHIZUKU_GITHUB_URL) },
-                onOpenActivationGuide = { showActivationSheet = true },
+                onOpenDetails = { showDetailsSheet = true },
             )
         }
 
-        // 2. Primary Separate App Sound Layout: 1 Bluetooth App + Everything Else on Phone Speakers
         item(key = "separate_app_sound_card") {
             Card(
                 shape = RoundedCornerShape(26.dp),
@@ -138,22 +119,15 @@ fun RoutingRulesScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Separate App Sound",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Pin one app to Bluetooth—all other phone audio plays on your Pixel speakers as if Bluetooth were not connected.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Separate App Sound",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
 
-                    // Lane A: Selected Bluetooth Exclusive App -> Connected Bluetooth
+                    // Lane A: Bluetooth App -> Connected Bluetooth
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = if (isExclusiveSplitActive) {
@@ -179,12 +153,12 @@ fun RoutingRulesScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.BluetoothAudio,
-                                        contentDescription = "Bluetooth exclusive lane",
+                                        contentDescription = "Bluetooth app",
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
                                     Column {
                                         Text(
-                                            text = "Bluetooth Exclusive App",
+                                            text = "Bluetooth App",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                                         )
@@ -192,7 +166,7 @@ fun RoutingRulesScreen(
                                             text = if (preferences.hasBluetoothAppSelected) {
                                                 preferences.bluetoothAppLabel
                                             } else {
-                                                "Tap Choose App (e.g. Spotify)"
+                                                "Not selected"
                                             },
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
@@ -201,13 +175,9 @@ fun RoutingRulesScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = if (connectedBluetooth != null) {
-                                                "→ Connected Bluetooth (${connectedBluetooth.name})"
-                                            } else {
-                                                "→ Connected Bluetooth (waiting for BT device)"
-                                            },
+                                            text = connectedBluetooth?.name ?: "No Bluetooth connected",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                                         )
                                     }
                                 }
@@ -238,14 +208,12 @@ fun RoutingRulesScreen(
                             ) {
                                 Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (preferences.hasBluetoothAppSelected) "Change Bluetooth App" else "Choose Bluetooth App",
-                                )
+                                Text(if (preferences.hasBluetoothAppSelected) "Change App" else "Choose App")
                             }
                         }
                     }
 
-                    // Lane B: Everything Else -> Phone Speaker (Automatic)
+                    // Lane B: All Other Audio -> Phone Speaker
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = if (isExclusiveSplitActive) {
@@ -262,20 +230,20 @@ fun RoutingRulesScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Speaker,
-                                contentDescription = "Phone speaker default lane",
+                                contentDescription = "Phone speaker",
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "All Other Apps (Automatic)",
+                                    text = "All Other Audio",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 )
                                 Text(
-                                    text = "TikTok, YouTube, Instagram, browser videos, and system media → Phone Speaker (silent on Bluetooth when Split Audio is active).",
+                                    text = "Phone Speaker",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
                                 )
                             }
                         }
@@ -283,7 +251,6 @@ fun RoutingRulesScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    // Multi-Sound Focus Protection Toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -299,19 +266,12 @@ fun RoutingRulesScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
-                            Column {
-                                Text(
-                                    text = "Keep ${preferences.bluetoothAppLabel.ifBlank { "Bluetooth App" }} Playing",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                                Text(
-                                    text = "Automatically prevents TikTok & social apps from pausing your Bluetooth music (calls still pause normally).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = "Keep ${preferences.bluetoothAppLabel.ifBlank { "Bluetooth App" }} Playing",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
                         }
-                        Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = preferences.autoMultiSoundProtection,
                             onCheckedChange = onToggleAutoMultiSound,
@@ -326,108 +286,12 @@ fun RoutingRulesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${shizukuState.multiSoundIgnoredPackages.size} app(s) set to Multi-Sound",
+                                text = "${shizukuState.multiSoundIgnoredPackages.size} Multi-Sound active",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary,
                             )
                             TextButton(onClick = onRestoreAllMultiSound) {
-                                Text("Restore Default Focus")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Collapsible Legacy Mirror Bridge Fallback (honestly labeled)
-        item(key = "mirror_fallback_section") {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { mirrorFallbackExpanded = !mirrorFallbackExpanded }
-                            .testTag("toggle_mirror_fallback_section"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Fallback: Mirror Bridge (No Shizuku)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = if (bridgeState.isRunning) {
-                                    "Active: copying ${bridgeState.sourceAppLabel} → ${bridgeState.targetDeviceName}"
-                                } else {
-                                    "Copies audio to Phone Speaker—cannot mute Bluetooth without Shizuku"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = if (mirrorFallbackExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = "Expand mirror fallback",
-                        )
-                    }
-
-                    AnimatedVisibility(visible = mirrorFallbackExpanded) {
-                        Column(
-                            modifier = Modifier.padding(top = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Without Shizuku, Android's AudioPlaybackCapture API only mirrors an app's audio to a second speaker—it will still play over Bluetooth simultaneously.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (bridgeState.isRunning) {
-                                    OutlinedButton(
-                                        onClick = onStopBridge,
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Stop Mirror Copy")
-                                    }
-                                } else {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            onRefreshApps()
-                                            showMirrorAppPicker = true
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Mirror One App to Speaker")
-                                    }
-                                }
-                            }
-                            if (rules.isNotEmpty()) {
-                                Text(
-                                    text = "Saved legacy shortcuts: ${rules.joinToString(", ") { it.appLabel }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Text("Reset Focus")
                             }
                         }
                     }
@@ -440,11 +304,9 @@ fun RoutingRulesScreen(
 
     if (showBtAppPicker) {
         AppPickerDialog(
-            title = "Choose Bluetooth Exclusive App",
-            subtitle = "This app will play ONLY on your connected Bluetooth device. Everything else will play on your Pixel speakers.",
+            title = "Bluetooth App",
             installedApps = installedApps,
             currentPackage = preferences.bluetoothAppPackage,
-            confirmLabel = "Select App",
             onDismiss = { showBtAppPicker = false },
             onConfirm = { chosen ->
                 onSelectBluetoothApp(chosen)
@@ -453,36 +315,15 @@ fun RoutingRulesScreen(
         )
     }
 
-    if (showMirrorAppPicker) {
-        AppPickerDialog(
-            title = "Mirror App to Phone Speaker",
-            subtitle = "Copies this app's audio to your phone speaker (note: Bluetooth playback continues until Shizuku is enabled).",
-            installedApps = installedApps,
-            currentPackage = "",
-            confirmLabel = "Start Mirror",
-            onDismiss = { showMirrorAppPicker = false },
-            onConfirm = { chosen ->
-                showMirrorAppPicker = false
-                onLaunchBridgeForApp(
-                    chosen.label,
-                    chosen.packageName,
-                    SplitSoundsViewModel.TARGET_PHONE_SPEAKER,
-                )
-            },
-        )
-    }
-
-    if (showActivationSheet) {
-        ShizukuActivationAndMultiSoundSheet(
+    if (showDetailsSheet) {
+        ShizukuDetailsSheet(
             shizukuState = shizukuState,
             diagnostics = shizukuDiagnostics,
             selectedBtAppPackage = preferences.bluetoothAppPackage,
-            selectedBtAppLabel = preferences.bluetoothAppLabel,
-            onDismiss = { showActivationSheet = false },
+            onDismiss = { showDetailsSheet = false },
             onToggleMultiSoundDirect = onToggleMultiSoundDirect,
             onRestoreAllMultiSound = onRestoreAllMultiSound,
-            onCopyCommand = onCopyCommand,
-            onOpenDeveloperOptions = onOpenDeveloperOptions,
+            onOpenShizukuApp = onOpenShizukuApp,
             onOpenExternalUrl = onOpenExternalUrl,
             onRefreshDiagnostics = onRefreshShizuku,
         )
@@ -492,10 +333,8 @@ fun RoutingRulesScreen(
 @Composable
 private fun AppPickerDialog(
     title: String,
-    subtitle: String,
     installedApps: List<InstalledAudioApp>,
     currentPackage: String,
-    confirmLabel: String,
     onDismiss: () -> Unit,
     onConfirm: (InstalledAudioApp) -> Unit,
 ) {
@@ -521,15 +360,10 @@ private fun AppPickerDialog(
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search Spotify, YouTube Music, Podcasts...") },
+                    placeholder = { Text("Search apps") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -547,7 +381,7 @@ private fun AppPickerDialog(
                 ) {
                     if (filteredApps.isEmpty()) {
                         Text(
-                            text = "No matching apps found.",
+                            text = "No apps found.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp),
@@ -596,7 +430,7 @@ private fun AppPickerDialog(
                 enabled = selectedApp != null,
                 modifier = Modifier.testTag("confirm_pick_app_button"),
             ) {
-                Text(confirmLabel)
+                Text("Select")
             }
         },
         dismissButton = {
