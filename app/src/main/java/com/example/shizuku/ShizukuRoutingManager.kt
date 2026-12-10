@@ -16,10 +16,12 @@ import android.os.Process
 import android.service.quicksettings.TileService
 import com.example.BuildConfig
 import com.example.audio.CastVolumeController
+import com.example.audio.PcmGainScaler
 import com.example.tile.SplitSoundsTileService
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -292,6 +294,25 @@ class ShizukuRoutingManager(private val context: Context) {
 
         castVolumeController.stop()
         stopLocalPipePlayer()
+        if (_state.value.availability == ShizukuAvailability.ACTIVE) {
+            runCatching { service.clearSplitRoutes() }
+        }
+
+        // Snapshot current Bluetooth Media volume before Split Audio switches default strategy to Phone Speaker
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val preSplitVol = runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: -1
+        val preSplitMax = runCatching { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+            ?.coerceAtLeast(1) ?: CastVolumeController.MAX_STEPS
+        val initialBtCastStep = if (preSplitVol >= 0) {
+            ((preSplitVol.toFloat() / preSplitMax.toFloat()) * CastVolumeController.MAX_STEPS)
+                .roundToInt()
+                .coerceIn(0, CastVolumeController.MAX_STEPS)
+        } else {
+            CastVolumeController.MAX_STEPS
+        }
+        val initialBtGain = CastVolumeController.stepToGain(initialBtCastStep)
+        currentLoopbackGain = initialBtGain
+        runCatching { service.setLoopbackVolume(initialBtGain) }
 
         val clientAppUid = context.applicationInfo.uid
         val pipePair = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
@@ -369,14 +390,17 @@ class ShizukuRoutingManager(private val context: Context) {
                     }
             }
 
-            val castSliderTitle = if (strategy.contains("BT", ignoreCase = true)) {
+            val isBtLoopback = strategy.contains("BT", ignoreCase = true)
+            val castSliderTitle = if (isBtLoopback) {
                 "$btAppLabel (Bluetooth)"
             } else {
                 "Phone Speaker"
             }
+            val startCastStep = if (isBtLoopback) initialBtCastStep else CastVolumeController.MAX_STEPS
             castVolumeController.start(
                 title = castSliderTitle,
                 subtitle = "Split Sounds",
+                initialStep = startCastStep,
             ) { gain ->
                 applyLiveLoopbackGain(gain)
             }
@@ -518,7 +542,11 @@ class ShizukuRoutingManager(private val context: Context) {
                 appendLine("Local PCM Played: ${localPipeBytesPlayed.get() / 1024L} KB")
             }
             if (castVolumeController.isActive) {
-                appendLine("Cast Slider Volume: ${castVolumeController.currentStep}/${CastVolumeController.MAX_STEPS}")
+                val gainPct = (castVolumeController.currentGain * 100f).roundToInt()
+                appendLine(
+                    "Cast Slider Volume: ${castVolumeController.currentStep}/${CastVolumeController.MAX_STEPS} " +
+                        "(gain=$gainPct%, events=${castVolumeController.receivedCallbacks})",
+                )
             }
         }
         if (service == null) {
@@ -543,10 +571,6 @@ class ShizukuRoutingManager(private val context: Context) {
     private fun applyLiveLoopbackGain(gain: Float) {
         val clamped = gain.coerceIn(0f, 1f)
         currentLoopbackGain = clamped
-        val localTrack = localPipeAudioTrack
-        if (localTrack != null) {
-            runCatching { localTrack.setVolume(clamped) }
-        }
         val remoteService = userService
         if (remoteService != null) {
             ioScope.launch {
@@ -628,7 +652,7 @@ class ShizukuRoutingManager(private val context: Context) {
             return false to "setPreferredDevice failed"
         }
 
-        runCatching { audioTrack.setVolume(currentLoopbackGain) }
+        runCatching { audioTrack.setVolume(1.0f) }
         runCatching { audioTrack.play() }.onFailure { e ->
             runCatching { audioTrack.release() }
             return false to (e.message ?: e.javaClass.simpleName)
@@ -642,16 +666,33 @@ class ShizukuRoutingManager(private val context: Context) {
         val worker = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val buffer = ByteArray(LOCAL_PCM_CHUNK_BYTES)
+            var carryBytes = 0
+            var smoothedGain = currentLoopbackGain
             runCatching {
                 FileInputStream(readFd.fileDescriptor).use { input ->
                     while (localPipeRunning.get() && !Thread.currentThread().isInterrupted) {
-                        val read = input.read(buffer)
+                        val read = input.read(buffer, carryBytes, buffer.size - carryBytes)
                         if (read > 0) {
-                            val written = runCatching {
-                                audioTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
-                            }.getOrDefault(-1)
-                            if (written < 0) break
-                            if (written > 0) localPipeBytesPlayed.addAndGet(written.toLong())
+                            val totalBytes = carryBytes + read
+                            val alignedBytes = totalBytes and 3.inv()
+                            val nextCarry = totalBytes - alignedBytes
+                            if (alignedBytes > 0) {
+                                smoothedGain = PcmGainScaler.applyStereoPcm16GainRamp(
+                                    buffer = buffer,
+                                    byteCount = alignedBytes,
+                                    startGain = smoothedGain,
+                                    endGain = currentLoopbackGain,
+                                )
+                                val written = runCatching {
+                                    audioTrack.write(buffer, 0, alignedBytes, AudioTrack.WRITE_BLOCKING)
+                                }.getOrDefault(-1)
+                                if (written < 0) break
+                                if (written > 0) localPipeBytesPlayed.addAndGet(written.toLong())
+                            }
+                            if (nextCarry > 0) {
+                                System.arraycopy(buffer, alignedBytes, buffer, 0, nextCarry)
+                            }
+                            carryBytes = nextCarry
                         } else if (read < 0) {
                             break
                         }

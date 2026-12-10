@@ -9,12 +9,15 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 
 /**
- * Registers an active remote MediaSession with a platform VolumeProvider while Split Audio is On.
- * This surfaces a dedicated Cast volume slider in the Pixel system volume panel so the user can
- * control Bluetooth audio independently while Android's native Media slider controls Phone Speaker.
+ * Registers an active remote MediaSession with a MediaSession.Callback and platform VolumeProvider
+ * while Split Audio is On.
+ *
+ * Attaching a MediaSession.Callback is required by AOSP MediaSession so dispatchSetVolumeTo() and
+ * dispatchAdjustVolume() deliver Pixel system volume panel Cast slider drags to VolumeProvider.
  */
 class CastVolumeController(private val context: Context) {
 
@@ -31,11 +34,20 @@ class CastVolumeController(private val context: Context) {
         private set
 
     @Volatile
+    var currentGain: Float = 1.0f
+        private set
+
+    @Volatile
     private var lastNonZeroStep: Int = MAX_STEPS
 
     @Volatile
     var isActive: Boolean = false
         private set
+
+    private val callbackCount = AtomicInteger(0)
+
+    val receivedCallbacks: Int
+        get() = callbackCount.get()
 
     fun start(
         title: String,
@@ -44,8 +56,11 @@ class CastVolumeController(private val context: Context) {
         onGainChanged: (Float) -> Unit,
     ) {
         val clampedInitial = initialStep.coerceIn(0, MAX_STEPS)
+        val initialGain = stepToGain(clampedInitial)
         currentStep = clampedInitial
+        currentGain = initialGain
         if (clampedInitial > 0) lastNonZeroStep = clampedInitial
+        callbackCount.set(0)
 
         mainHandler.post {
             stopOnMainThread()
@@ -56,10 +71,12 @@ class CastVolumeController(private val context: Context) {
                 clampedInitial,
             ) {
                 override fun onSetVolumeTo(volume: Int) {
+                    callbackCount.incrementAndGet()
                     applyStep(volume, onGainChanged)
                 }
 
                 override fun onAdjustVolume(direction: Int) {
+                    callbackCount.incrementAndGet()
                     val nextStep = when (direction) {
                         AudioManager.ADJUST_RAISE -> (currentStep + 1).coerceAtMost(MAX_STEPS)
                         AudioManager.ADJUST_LOWER -> (currentStep - 1).coerceAtLeast(0)
@@ -75,15 +92,20 @@ class CastVolumeController(private val context: Context) {
 
                 private fun applyStep(target: Int, callback: (Float) -> Unit) {
                     val clamped = target.coerceIn(0, MAX_STEPS)
+                    val nextGain = stepToGain(clamped)
                     currentStep = clamped
+                    currentGain = nextGain
                     if (clamped > 0) lastNonZeroStep = clamped
                     setCurrentVolume(clamped)
-                    callback(stepToGain(clamped))
+                    callback(nextGain)
                 }
             }
 
             runCatching {
                 val session = MediaSession(context, SESSION_TAG)
+                // CRITICAL: AOSP MediaSession routes dispatchSetVolumeTo / dispatchAdjustVolume
+                // through mCallback; without setCallback(..., mainHandler), all slider events drop.
+                session.setCallback(object : MediaSession.Callback() {}, mainHandler)
                 session.setMetadata(
                     MediaMetadata.Builder()
                         .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -104,7 +126,7 @@ class CastVolumeController(private val context: Context) {
                 isActive = true
             }
 
-            onGainChanged(stepToGain(clampedInitial))
+            onGainChanged(initialGain)
         }
     }
 
@@ -134,6 +156,7 @@ class CastVolumeController(private val context: Context) {
                         .build(),
                 )
             }
+            runCatching { session.setCallback(null) }
             runCatching { session.isActive = false }
             runCatching { session.release() }
         }

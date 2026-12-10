@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
+### Fixed
+- **Live Pixel Cast Slider Control for Bluetooth Media**: Registered a `MediaSession.Callback` on the remote Cast volume session so Android 17 dispatches every Pixel volume panel Cast slider drag (`onSetVolumeTo` / `onAdjustVolume`) to `VolumeProvider` instead of silently dropping events.
+- **Click-Free Real-Time PCM Gain Scaling**: Added smooth per-frame 16-bit stereo PCM software gain ramping (`PcmGainScaler`) on the Bluetooth loopback audio stream (both Shizuku shell playback and local kernel-pipe playback with 4-byte frame alignment), ensuring instant, glitch-free volume control from silent mute (0%) to full volume (100%) across all Bluetooth A2DP and LE Audio devices.
+
+### Added
+- **Seamless Zero-Blip Bluetooth Volume Handoff**: When Split Audio turns On, the Cast slider automatically starts at your current Bluetooth Media volume (while unlocking full 0%–100% Cast range with zero loud blip); when Split Audio turns Off, Bluetooth seamlessly returns to your previous Media volume before handing audio back.
+- **Cast Slider Diagnostics**: Added live gain percentage and received callback event count to the Shizuku Status sheet.
+
 ## [1.0.9] - 2026-12-09
 
 ### Fixed

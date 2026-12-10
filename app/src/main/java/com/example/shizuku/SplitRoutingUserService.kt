@@ -18,6 +18,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
+import com.example.audio.PcmGainScaler
 import java.io.BufferedReader
 import java.io.FileOutputStream
 import java.io.InputStreamReader
@@ -87,6 +88,12 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
     @Volatile
     private var currentLoopbackGain: Float = 1.0f
+
+    @Volatile
+    private var savedPreSplitBtVolume: Int = -1
+
+    @Volatile
+    private var btHardwareCeilingRaised: Boolean = false
 
     @Keep
     constructor() {
@@ -306,9 +313,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     }
 
     override fun setLoopbackVolume(gain: Float) {
-        val clamped = gain.coerceIn(0f, 1f)
-        currentLoopbackGain = clamped
-        runCatching { activeAudioTrack?.setVolume(clamped) }
+        currentLoopbackGain = gain.coerceIn(0f, 1f)
     }
 
     override fun setMultiSoundIgnore(packageName: String?, ignore: Boolean): String {
@@ -499,10 +504,14 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
     }
 
     /**
-     * Tier 2 (Automatic Fallback):
-     * 1) Pins default MEDIA/GAME/NOTIFICATION AudioProductStrategy to Phone Speaker.
-     * 2) Registers a single-UID ROUTE_FLAG_LOOP_BACK AudioPolicy at 48kHz stereo matching ONLY btAppUid
-     *    and outputs its PCM stream directly to Connected Bluetooth.
+     * Tier 1 (Primary):
+     * 1) Snapshots Bluetooth's current STREAM_MUSIC volume before switching strategies.
+     * 2) Registers a single-UID ROUTE_FLAG_LOOP_BACK AudioPolicy at 48kHz stereo matching btAppUid
+     *    + media usages and outputs its PCM stream to Connected Bluetooth (already scaled to currentLoopbackGain).
+     * 3) Raises Bluetooth's hardware STREAM_MUSIC ceiling to max (zero blip since loopback is already attenuated)
+     *    so the Pixel Cast slider gets full 0%-100% range.
+     * 4) Pins default MEDIA/GAME/NOTIFICATION AudioProductStrategy to Phone Speaker so Android's
+     *    native Media slider controls Phone Speaker independently.
      */
     private fun tryStartSpeakerStrategyWithBtLoopback(
         context: Context,
@@ -514,11 +523,11 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         pcmPipeWriteFd: ParcelFileDescriptor?,
     ): PumpStartResult {
         var registeredPolicy: Any? = null
+        var raisedBtCeiling = false
+        var previousBtVol = -1
         return runCatching {
-            val strategyApplied = applySpeakerProductStrategy(audioManager, speakerDevice)
-            if (!strategyApplied.first) {
-                return PumpStartResult(false, false, btDevice.id, strategyApplied.second)
-            }
+            previousBtVol = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
+            val maxBtVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
 
             val mixingRuleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
             val mixingRuleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -573,7 +582,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             val status = AudioManager::class.java.getMethod("registerAudioPolicy", audioPolicyClass)
                 .invoke(audioManager, policy) as? Int ?: -1
             if (status != AUDIO_MANAGER_SUCCESS) {
-                clearStrategyOverrideInternal(audioManager)
                 return PumpStartResult(false, false, btDevice.id, "BT loopback registerAudioPolicy returned $status")
             }
             registeredPolicy = policy
@@ -589,7 +597,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             val sinkRecord = sinkResult.first
             if (sinkRecord == null) {
                 unregisterPolicySafe(audioManager, policy)
-                clearStrategyOverrideInternal(audioManager)
                 return PumpStartResult(false, false, btDevice.id, "BT sink: ${sinkResult.second}")
             }
 
@@ -603,16 +610,49 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             if (!pumpResult.success) {
                 runCatching { sinkRecord.release() }
                 unregisterPolicySafe(audioManager, policy)
-                clearStrategyOverrideInternal(audioManager)
                 return pumpResult
+            }
+
+            // Raise Bluetooth's hardware STREAM_MUSIC volume to 100% while STREAM_MUSIC is still BT
+            // and the loopback is already scaled to currentLoopbackGain (zero loud blip).
+            if (previousBtVol >= 0 && maxBtVol > 0 && previousBtVol < maxBtVol) {
+                val raised = runCatching {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxBtVol, 0)
+                    true
+                }.getOrDefault(false)
+                if (raised) {
+                    raisedBtCeiling = true
+                    savedPreSplitBtVolume = previousBtVol
+                    btHardwareCeilingRaised = true
+                }
+            }
+
+            val strategyApplied = applySpeakerProductStrategy(audioManager, speakerDevice)
+            if (!strategyApplied.first) {
+                stopLoopbackPumpInternal()
+                if (raisedBtCeiling && previousBtVol >= 0) {
+                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, previousBtVol, 0) }
+                    savedPreSplitBtVolume = -1
+                    btHardwareCeilingRaised = false
+                }
+                unregisterPolicySafe(audioManager, policy)
+                activePolicy = null
+                return PumpStartResult(false, false, btDevice.id, strategyApplied.second)
             }
 
             pumpResult.copy(
                 detail = "Speaker strategy + BT UID loopback (${sinkResult.second}, ${pumpResult.detail})",
             )
         }.getOrElse { e ->
-            registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
+            stopLoopbackPumpInternal()
             clearStrategyOverrideInternal(audioManager)
+            if (raisedBtCeiling && previousBtVol >= 0) {
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, previousBtVol, 0) }
+                savedPreSplitBtVolume = -1
+                btHardwareCeilingRaised = false
+            }
+            registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
+            activePolicy = null
             val cause = e.cause ?: e
             PumpStartResult(false, false, btDevice.id, "${cause.javaClass.simpleName}: ${cause.message ?: "error"}")
         }
@@ -757,10 +797,17 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 val worker = Thread({
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                     val buffer = ByteArray(PCM_CHUNK_BYTES)
+                    var smoothedGain = currentLoopbackGain
                     while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
                         val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                         if (read > 0) {
                             capturedPcmBytes.addAndGet(read.toLong())
+                            smoothedGain = PcmGainScaler.applyStereoPcm16GainRamp(
+                                buffer = buffer,
+                                byteCount = read,
+                                startGain = smoothedGain,
+                                endGain = currentLoopbackGain,
+                            )
                             val written = runCatching {
                                 shellTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
                             }.getOrDefault(-1)
@@ -914,7 +961,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 if (built.state == AudioTrack.STATE_INITIALIZED) {
                     val preferredSet = built.setPreferredDevice(targetDevice)
                     if (preferredSet) {
-                        runCatching { built.setVolume(currentLoopbackGain) }
+                        runCatching { built.setVolume(1.0f) }
                         return built to "shellAudioTrack($label)"
                     } else {
                         errors.add("$label:setPreferredDevice(${friendlyDeviceName(targetDevice)})=false")
@@ -1245,6 +1292,23 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }
     }
 
+    private fun restorePreSplitBluetoothVolumeInternal(audioManager: AudioManager?) {
+        val shouldRestore = btHardwareCeilingRaised
+        val targetVol = savedPreSplitBtVolume
+        btHardwareCeilingRaised = false
+        savedPreSplitBtVolume = -1
+        if (!shouldRestore || targetVol < 0 || audioManager == null) return
+
+        // Wait briefly for AudioService to switch STREAM_MUSIC back to Bluetooth after strategy removal.
+        runCatching { Thread.sleep(40L) }
+        val btConnected = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isBluetoothOutput(it) }
+        }.getOrDefault(false)
+        if (btConnected) {
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
+        }
+    }
+
     private fun clearSplitRoutesInternal(audioManager: AudioManager? = null) {
         stopLoopbackPumpInternal()
 
@@ -1252,6 +1316,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             ?: resolvePrivilegedContext()?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         clearStrategyOverrideInternal(resolvedAudioManager)
+        restorePreSplitBluetoothVolumeInternal(resolvedAudioManager)
 
         val policy = activePolicy
         if (policy != null) {
