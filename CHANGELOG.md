@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-09
+
+### Fixed
+- **`AudioTrack` Attribution on Android 14–17**: Passed `ShellAttributionContext` (`com.android.shell`) into `AudioTrack.Builder.setContext(...)` (API 34+) inside the Shizuku routing worker with automatic Low-Latency → Standard performance-mode fallback.
+- **Automatic Kernel-Pipe Native Playback Safety Net**: Added a zero-notification `ParcelFileDescriptor` pipe fallback so if Android 17 restricts shell-process `AudioTrack`, Shizuku streams the detached 48 kHz stereo loopback PCM over an OS pipe straight to Split Sounds' own native `AudioTrack` pinned to Phone Speaker (or Connected Bluetooth in Tier 2) with zero Bluetooth bleed and zero echo.
+
 ## [1.0.6] - 2026-12-09
 
 ### Fixed

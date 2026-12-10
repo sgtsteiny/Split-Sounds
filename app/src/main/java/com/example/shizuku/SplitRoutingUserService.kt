@@ -14,10 +14,12 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import java.io.BufferedReader
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
@@ -27,12 +29,21 @@ import kotlin.system.exitProcess
  * Implements 3-tier Samsung-style "One Bluetooth App + Phone Speaker Default" separation:
  *  - Tier 1 (Primary): Exclusive Pure-Loopback Detach (ROUTE_FLAG_LOOP_BACK only, 48kHz stereo -> Phone Speaker)
  *    Chosen BT app UID is excluded so it plays 100% natively on Bluetooth with zero added latency;
- *    all other apps are detached from Bluetooth (zero bleed) and pumped to Phone Speaker.
- *  - Tier 2 (Fallback): Speaker Default Strategy (setPreferredDeviceForStrategy) + Single-UID BT Loopback (48kHz stereo)
+ *    all other apps are detached from Bluetooth (zero bleed) and routed to Phone Speaker either
+ *    directly via shell-attributed AudioTrack (Path A) or via kernel PCM pipe to Split Sounds'
+ *    native AudioTrack (Path B).
+ *  - Tier 2 (Fallback): Speaker Default Strategy (setPreferredDeviceForStrategy) + Single-UID BT Loopback
  *  - Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy (ROUTE_FLAG_RENDER)
  */
 @Keep
 class SplitRoutingUserService : ISplitRoutingUserService.Stub {
+
+    private data class PumpStartResult(
+        val success: Boolean,
+        val usedPipe: Boolean,
+        val targetDeviceId: Int,
+        val detail: String,
+    )
 
     private val rawContext: Context?
 
@@ -47,6 +58,9 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
+
+    @Volatile
+    private var activePipeWriteFd: ParcelFileDescriptor? = null
 
     @Volatile
     private var pumpThread: Thread? = null
@@ -97,115 +111,135 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         btDeviceId: Int,
         speakerDeviceId: Int,
         clientAppUid: Int,
+        pcmPipeWriteFd: ParcelFileDescriptor?,
     ): String {
-        val ctx = resolvePrivilegedContext()
-            ?: return "ERR|Unable to obtain Android shell context inside Shizuku process."
-        val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            ?: return "ERR|AudioManager service unavailable inside Shizuku process."
+        try {
+            val ctx = resolvePrivilegedContext()
+                ?: return "ERR|Unable to obtain Android shell context inside Shizuku process."
+            val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return "ERR|AudioManager service unavailable inside Shizuku process."
 
-        clearSplitRoutesInternal(audioManager)
+            clearSplitRoutesInternal(audioManager)
 
-        if (btAppUid <= 0) {
-            return "ERR|Selected Bluetooth app UID is invalid."
+            if (btAppUid <= 0) {
+                return "ERR|Selected Bluetooth app UID is invalid."
+            }
+
+            val allOutputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val btDevice = allOutputs.firstOrNull { it.id == btDeviceId }
+                ?: allOutputs.firstOrNull { isBluetoothOutput(it) }
+                ?: return "ERR|No connected Bluetooth audio device found."
+
+            val speakerDevice = allOutputs.firstOrNull { it.id == speakerDeviceId }
+                ?: allOutputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?: return "ERR|Built-in phone speaker device unavailable."
+
+            val appName = btAppLabel?.takeIf { it.isNotBlank() } ?: "Selected App"
+            val btName = friendlyDeviceName(btDevice)
+            val looper = ensurePolicyLooper()
+            val traceLines = mutableListOf<String>()
+
+            val excludedUids = buildList {
+                add(btAppUid)
+                add(Process.myUid())
+                if (clientAppUid > 0) add(clientAppUid)
+            }.distinct()
+
+            // Tier 1a: Exclusive Pure-Loopback Detach (Media + Social + Games + Notifications, 48kHz stereo) -> Phone Speaker
+            val tier1Full = tryStartExclusiveSpeakerLoopback(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                excludedUids = excludedUids,
+                speakerDevice = speakerDevice,
+                usages = FULL_SPEAKER_USAGES,
+                pcmPipeWriteFd = pcmPipeWriteFd,
+            )
+            if (tier1Full.success) {
+                activeStrategy = if (tier1Full.usedPipe) "Exclusive Loopback (Pipe)" else "Exclusive Loopback"
+                activeSummary = "$appName → $btName • All other audio → Phone Speaker"
+                lastAttemptTrace = "Tier1(Full): ${tier1Full.detail}"
+                return if (tier1Full.usedPipe) {
+                    "OK_PIPE|${tier1Full.targetDeviceId}|$activeStrategy|$activeSummary"
+                } else {
+                    "OK|$activeStrategy|$activeSummary"
+                }
+            }
+            traceLines.add("T1-Full: ${tier1Full.detail}")
+
+            // Tier 1b: Core Media/Game/Unknown Loopback (48kHz stereo) -> Phone Speaker
+            val tier1Core = tryStartExclusiveSpeakerLoopback(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                excludedUids = excludedUids,
+                speakerDevice = speakerDevice,
+                usages = CORE_MEDIA_USAGES,
+                pcmPipeWriteFd = pcmPipeWriteFd,
+            )
+            if (tier1Core.success) {
+                activeStrategy = if (tier1Core.usedPipe) "Exclusive Media Loopback (Pipe)" else "Exclusive Media Loopback"
+                activeSummary = "$appName → $btName • Other media → Phone Speaker"
+                lastAttemptTrace = (traceLines + "T1-Core: ${tier1Core.detail}").joinToString(" | ")
+                return if (tier1Core.usedPipe) {
+                    "OK_PIPE|${tier1Core.targetDeviceId}|$activeStrategy|$activeSummary"
+                } else {
+                    "OK|$activeStrategy|$activeSummary"
+                }
+            }
+            traceLines.add("T1-Core: ${tier1Core.detail}")
+
+            // Tier 2: Speaker Default Strategy + Single-UID Exclusive BT Loopback (48kHz stereo)
+            val tier2 = tryStartSpeakerStrategyWithBtLoopback(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                btAppUid = btAppUid,
+                btDevice = btDevice,
+                speakerDevice = speakerDevice,
+                pcmPipeWriteFd = pcmPipeWriteFd,
+            )
+            if (tier2.success) {
+                activeStrategy = if (tier2.usedPipe) "Speaker Default + BT Pipe" else "Speaker Default + BT Loopback"
+                activeSummary = "$appName → $btName • All other audio → Phone Speaker"
+                lastAttemptTrace = (traceLines + "T2: ${tier2.detail}").joinToString(" | ")
+                return if (tier2.usedPipe) {
+                    "OK_PIPE|${tier2.targetDeviceId}|$activeStrategy|$activeSummary"
+                } else {
+                    "OK|$activeStrategy|$activeSummary"
+                }
+            }
+            traceLines.add("T2-StrategyBT: ${tier2.detail}")
+
+            // Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy
+            val tier3 = tryRegisterExclusiveDualMixPolicy(
+                context = ctx,
+                audioManager = audioManager,
+                looper = looper,
+                btAppUid = btAppUid,
+                btDevice = btDevice,
+                speakerDevice = speakerDevice,
+            )
+            if (tier3.first) {
+                activeStrategy = "Dual Render Mix"
+                activeSummary = "$appName → $btName • All other audio → Phone Speaker"
+                lastAttemptTrace = (traceLines + "T3: ${tier3.second}").joinToString(" | ")
+                return "OK|$activeStrategy|$activeSummary"
+            }
+            traceLines.add("T3-Render: ${tier3.second}")
+
+            val audioServiceHint = readRecentAudioPolicyLogcat()
+            val combinedTrace = traceLines.joinToString(" | ") +
+                if (audioServiceHint.isNotBlank()) " | Log: $audioServiceHint" else ""
+
+            activeStrategy = "Failed"
+            activeSummary = combinedTrace
+            lastAttemptTrace = combinedTrace
+            return "ERR|$combinedTrace"
+        } finally {
+            // Always close incoming Binder FD; Path B duplicates its own FD if kept active.
+            runCatching { pcmPipeWriteFd?.close() }
         }
-
-        val allOutputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val btDevice = allOutputs.firstOrNull { it.id == btDeviceId }
-            ?: allOutputs.firstOrNull { isBluetoothOutput(it) }
-            ?: return "ERR|No connected Bluetooth audio device found."
-
-        val speakerDevice = allOutputs.firstOrNull { it.id == speakerDeviceId }
-            ?: allOutputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            ?: return "ERR|Built-in phone speaker device unavailable."
-
-        val appName = btAppLabel?.takeIf { it.isNotBlank() } ?: "Selected App"
-        val btName = friendlyDeviceName(btDevice)
-        val looper = ensurePolicyLooper()
-        val traceLines = mutableListOf<String>()
-
-        val excludedUids = buildList {
-            add(btAppUid)
-            add(Process.myUid())
-            if (clientAppUid > 0) add(clientAppUid)
-        }.distinct()
-
-        // Tier 1a: Exclusive Pure-Loopback Detach (Media + Social + Games + Notifications, 48kHz stereo) -> Phone Speaker
-        // Note: Do NOT set allowPrivilegedPlaybackCapture(true), which caps sample rate to 16kHz on Android 14-17.
-        val tier1Full = tryStartExclusiveSpeakerLoopback(
-            context = ctx,
-            audioManager = audioManager,
-            looper = looper,
-            excludedUids = excludedUids,
-            speakerDevice = speakerDevice,
-            usages = FULL_SPEAKER_USAGES,
-        )
-        if (tier1Full.first) {
-            activeStrategy = "Exclusive Loopback"
-            activeSummary = "$appName → $btName • All other audio → Phone Speaker"
-            lastAttemptTrace = "Tier1(Full): ${tier1Full.second}"
-            return "OK|$activeStrategy|$activeSummary"
-        }
-        traceLines.add("T1-Full: ${tier1Full.second}")
-
-        // Tier 1b: Core Media/Game/Unknown Loopback (48kHz stereo)
-        val tier1Core = tryStartExclusiveSpeakerLoopback(
-            context = ctx,
-            audioManager = audioManager,
-            looper = looper,
-            excludedUids = excludedUids,
-            speakerDevice = speakerDevice,
-            usages = CORE_MEDIA_USAGES,
-        )
-        if (tier1Core.first) {
-            activeStrategy = "Exclusive Media Loopback"
-            activeSummary = "$appName → $btName • Other media → Phone Speaker"
-            lastAttemptTrace = (traceLines + "T1-Core: ${tier1Core.second}").joinToString(" | ")
-            return "OK|$activeStrategy|$activeSummary"
-        }
-        traceLines.add("T1-Core: ${tier1Core.second}")
-
-        // Tier 2: Speaker Default Strategy + Single-UID Exclusive BT Loopback (48kHz stereo)
-        val tier2 = tryStartSpeakerStrategyWithBtLoopback(
-            context = ctx,
-            audioManager = audioManager,
-            looper = looper,
-            btAppUid = btAppUid,
-            btDevice = btDevice,
-            speakerDevice = speakerDevice,
-        )
-        if (tier2.first) {
-            activeStrategy = "Speaker Default + BT Loopback"
-            activeSummary = "$appName → $btName • All other audio → Phone Speaker"
-            lastAttemptTrace = (traceLines + "T2: ${tier2.second}").joinToString(" | ")
-            return "OK|$activeStrategy|$activeSummary"
-        }
-        traceLines.add("T2-StrategyBT: ${tier2.second}")
-
-        // Tier 3 (Legacy Fallback): Dual Render Mix AudioPolicy
-        val tier3 = tryRegisterExclusiveDualMixPolicy(
-            context = ctx,
-            audioManager = audioManager,
-            looper = looper,
-            btAppUid = btAppUid,
-            btDevice = btDevice,
-            speakerDevice = speakerDevice,
-        )
-        if (tier3.first) {
-            activeStrategy = "Dual Render Mix"
-            activeSummary = "$appName → $btName • All other audio → Phone Speaker"
-            lastAttemptTrace = (traceLines + "T3: ${tier3.second}").joinToString(" | ")
-            return "OK|$activeStrategy|$activeSummary"
-        }
-        traceLines.add("T3-Render: ${tier3.second}")
-
-        val audioServiceHint = readRecentAudioPolicyLogcat()
-        val combinedTrace = traceLines.joinToString(" | ") +
-            if (audioServiceHint.isNotBlank()) " | Log: $audioServiceHint" else ""
-
-        activeStrategy = "Failed"
-        activeSummary = combinedTrace
-        lastAttemptTrace = combinedTrace
-        return "ERR|$combinedTrace"
     }
 
     @Synchronized
@@ -334,8 +368,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
      * Tier 1 (Primary):
      * Registers a pure ROUTE_FLAG_LOOP_BACK (0x2, NOT LOOP_BACK_RENDER) AudioPolicy at 48kHz stereo
      * matching all specified usages while excluding the chosen BT app UID + shell UID + Split Sounds UID.
-     * Matched audio is completely silenced on Bluetooth (zero bleed) and pumped via a low-latency
-     * AudioTrack pinned directly to Phone Speaker.
      */
     private fun tryStartExclusiveSpeakerLoopback(
         context: Context,
@@ -344,7 +376,8 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         excludedUids: List<Int>,
         speakerDevice: AudioDeviceInfo,
         usages: List<Int>,
-    ): Pair<Boolean, String> {
+        pcmPipeWriteFd: ParcelFileDescriptor?,
+    ): PumpStartResult {
         var registeredPolicy: Any? = null
         return runCatching {
             val mixingRuleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
@@ -406,7 +439,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             val status = AudioManager::class.java.getMethod("registerAudioPolicy", audioPolicyClass)
                 .invoke(audioManager, policy) as? Int ?: -1
             if (status != AUDIO_MANAGER_SUCCESS) {
-                return false to "registerAudioPolicy returned $status"
+                return PumpStartResult(false, false, speakerDevice.id, "registerAudioPolicy returned $status")
             }
             registeredPolicy = policy
 
@@ -421,34 +454,37 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             val sinkRecord = sinkResult.first
             if (sinkRecord == null) {
                 unregisterPolicySafe(audioManager, policy)
-                return false to sinkResult.second
+                return PumpStartResult(false, false, speakerDevice.id, sinkResult.second)
             }
 
-            val pumpResult = startLoopbackPump(
+            val pumpResult = startLoopbackOutput(
+                context = context,
                 policy = policy,
                 audioRecord = sinkRecord,
                 targetDevice = speakerDevice,
+                pcmPipeWriteFd = pcmPipeWriteFd,
             )
-            if (!pumpResult.first) {
+            if (!pumpResult.success) {
                 runCatching { sinkRecord.release() }
                 unregisterPolicySafe(audioManager, policy)
-                return false to pumpResult.second
+                return pumpResult
             }
 
-            true to "Pure loopback detach active -> Phone Speaker (${usages.size} usages, ${sinkResult.second})"
+            pumpResult.copy(
+                detail = "Pure loopback detach -> Phone Speaker (${usages.size} usages, ${sinkResult.second}, ${pumpResult.detail})",
+            )
         }.getOrElse { e ->
             registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
             val cause = e.cause ?: e
-            false to "${cause.javaClass.simpleName}: ${cause.message ?: "error"}"
+            PumpStartResult(false, false, speakerDevice.id, "${cause.javaClass.simpleName}: ${cause.message ?: "error"}")
         }
     }
 
     /**
      * Tier 2 (Automatic Fallback):
-     * 1) Pins default MEDIA/GAME/NOTIFICATION AudioProductStrategy to Phone Speaker
-     *    ("as if Bluetooth were not connected").
+     * 1) Pins default MEDIA/GAME/NOTIFICATION AudioProductStrategy to Phone Speaker.
      * 2) Registers a single-UID ROUTE_FLAG_LOOP_BACK AudioPolicy at 48kHz stereo matching ONLY btAppUid
-     *    and pumps its PCM stream directly to Connected Bluetooth via AudioTrack.preferredDevice.
+     *    and outputs its PCM stream directly to Connected Bluetooth.
      */
     private fun tryStartSpeakerStrategyWithBtLoopback(
         context: Context,
@@ -457,12 +493,13 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         btAppUid: Int,
         btDevice: AudioDeviceInfo,
         speakerDevice: AudioDeviceInfo,
-    ): Pair<Boolean, String> {
+        pcmPipeWriteFd: ParcelFileDescriptor?,
+    ): PumpStartResult {
         var registeredPolicy: Any? = null
         return runCatching {
             val strategyApplied = applySpeakerProductStrategy(audioManager, speakerDevice)
             if (!strategyApplied.first) {
-                return false to strategyApplied.second
+                return PumpStartResult(false, false, btDevice.id, strategyApplied.second)
             }
 
             val mixingRuleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
@@ -509,7 +546,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 .invoke(audioManager, policy) as? Int ?: -1
             if (status != AUDIO_MANAGER_SUCCESS) {
                 clearStrategyOverrideInternal(audioManager)
-                return false to "BT loopback registerAudioPolicy returned $status"
+                return PumpStartResult(false, false, btDevice.id, "BT loopback registerAudioPolicy returned $status")
             }
             registeredPolicy = policy
 
@@ -525,35 +562,38 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             if (sinkRecord == null) {
                 unregisterPolicySafe(audioManager, policy)
                 clearStrategyOverrideInternal(audioManager)
-                return false to "BT sink: ${sinkResult.second}"
+                return PumpStartResult(false, false, btDevice.id, "BT sink: ${sinkResult.second}")
             }
 
-            val pumpResult = startLoopbackPump(
+            val pumpResult = startLoopbackOutput(
+                context = context,
                 policy = policy,
                 audioRecord = sinkRecord,
                 targetDevice = btDevice,
+                pcmPipeWriteFd = pcmPipeWriteFd,
             )
-            if (!pumpResult.first) {
+            if (!pumpResult.success) {
                 runCatching { sinkRecord.release() }
                 unregisterPolicySafe(audioManager, policy)
                 clearStrategyOverrideInternal(audioManager)
-                return false to pumpResult.second
+                return pumpResult
             }
 
-            true to "Speaker strategy + BT UID loopback active (${sinkResult.second})"
+            pumpResult.copy(
+                detail = "Speaker strategy + BT UID loopback (${sinkResult.second}, ${pumpResult.detail})",
+            )
         }.getOrElse { e ->
             registeredPolicy?.let { unregisterPolicySafe(audioManager, it) }
             clearStrategyOverrideInternal(audioManager)
             val cause = e.cause ?: e
-            false to "${cause.javaClass.simpleName}: ${cause.message ?: "error"}"
+            PumpStartResult(false, false, btDevice.id, "${cause.javaClass.simpleName}: ${cause.message ?: "error"}")
         }
     }
 
     /**
      * Acquires the loopback AudioRecord sink from a registered AudioPolicy.
      * 1) Tries official AudioPolicy.createAudioRecordSink(registeredMix) with ShellAttributionContext.
-     * 2) Falls back to constructing a direct REMOTE_SUBMIX AudioRecord bound to addr=<mixRegistrationId>
-     *    with ShellAttributionContext explicitly injected via AudioRecord.Builder.setContext().
+     * 2) Falls back to constructing a direct REMOTE_SUBMIX AudioRecord bound to addr=<mixRegistrationId>.
      */
     private fun obtainLoopbackAudioRecordSink(
         context: Context,
@@ -576,7 +616,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             audioMixClass.getMethod("getRegistration").invoke(registeredMix) as? String
         }.getOrNull().orEmpty()
 
-        // Path A: Official AudioPolicy.createAudioRecordSink(mix)
         var sinkError = ""
         val officialRecord = runCatching {
             audioPolicyClass.getMethod("createAudioRecordSink", audioMixClass)
@@ -596,7 +635,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             sinkError = "null(status=$policyStatus, reg='$mixReg')"
         }
 
-        // Path B: Direct REMOTE_SUBMIX AudioRecord.Builder with ShellAttributionContext + addr=<mixReg>
         if (mixReg.isBlank()) {
             return null to "createAudioRecordSink=$sinkError; mixRegistration blank"
         }
@@ -649,15 +687,141 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }
     }
 
-    private fun startLoopbackPump(
+    /**
+     * Output Path A (Primary): Build AudioTrack directly inside Shizuku using ShellAttributionContext
+     * (API 34+ setContext) with automatic Low-Latency -> Standard performance-mode fallback.
+     * Output Path B (Safety Net): If shell-process AudioTrack is restricted on Android 17, stream
+     * raw 48kHz stereo PCM over the kernel ParcelFileDescriptor pipe to Split Sounds' native AudioTrack.
+     */
+    private fun startLoopbackOutput(
+        context: Context,
         policy: Any,
         audioRecord: AudioRecord,
         targetDevice: AudioDeviceInfo,
-    ): Pair<Boolean, String> {
+        pcmPipeWriteFd: ParcelFileDescriptor?,
+    ): PumpStartResult {
         if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-            return false to "AudioRecord sink failed to initialize (state=${audioRecord.state})"
+            return PumpStartResult(
+                false,
+                false,
+                targetDevice.id,
+                "AudioRecord sink uninitialized (state=${audioRecord.state})",
+            )
         }
 
+        // Output Path A: Direct AudioTrack with ShellAttributionContext
+        val shellTrackResult = tryBuildShellAudioTrack(context, targetDevice)
+        val shellTrack = shellTrackResult.first
+        if (shellTrack != null) {
+            val started = runCatching {
+                audioRecord.startRecording()
+                shellTrack.play()
+            }
+            if (started.isSuccess) {
+                activePolicy = policy
+                activeAudioRecord = audioRecord
+                activeAudioTrack = shellTrack
+                activePipeWriteFd = null
+                activeAffinityUids = emptyList()
+                pumpRunning.set(true)
+
+                val worker = Thread({
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    val buffer = ByteArray(PCM_CHUNK_BYTES)
+                    while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
+                        val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+                        if (read > 0) {
+                            val written = runCatching {
+                                shellTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
+                            }.getOrDefault(-1)
+                            if (written < 0) break
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                }, "SplitSoundsPcmPump")
+                worker.isDaemon = true
+                pumpThread = worker
+                worker.start()
+
+                return PumpStartResult(true, false, targetDevice.id, shellTrackResult.second)
+            } else {
+                runCatching { shellTrack.release() }
+            }
+        }
+
+        // Output Path B: Kernel pipe fallback to Split Sounds' native app-process AudioTrack
+        if (pcmPipeWriteFd == null) {
+            return PumpStartResult(
+                false,
+                false,
+                targetDevice.id,
+                "PathA(${shellTrackResult.second}); no pipe FD supplied",
+            )
+        }
+
+        val dupPipeFd = runCatching {
+            ParcelFileDescriptor.dup(pcmPipeWriteFd.fileDescriptor)
+        }.getOrElse { e ->
+            return PumpStartResult(
+                false,
+                false,
+                targetDevice.id,
+                "PathA(${shellTrackResult.second}); pipe dup failed: ${e.message ?: e.javaClass.simpleName}",
+            )
+        }
+
+        val recordStarted = runCatching { audioRecord.startRecording() }
+        if (recordStarted.isFailure) {
+            runCatching { dupPipeFd.close() }
+            val err = recordStarted.exceptionOrNull()
+            return PumpStartResult(
+                false,
+                false,
+                targetDevice.id,
+                "PathA(${shellTrackResult.second}); pipe startRecording failed: ${err?.message}",
+            )
+        }
+
+        activePolicy = policy
+        activeAudioRecord = audioRecord
+        activeAudioTrack = null
+        activePipeWriteFd = dupPipeFd
+        activeAffinityUids = emptyList()
+        pumpRunning.set(true)
+
+        val worker = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val buffer = ByteArray(PCM_CHUNK_BYTES)
+            runCatching {
+                FileOutputStream(dupPipeFd.fileDescriptor).use { outStream ->
+                    while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
+                        val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+                        if (read > 0) {
+                            outStream.write(buffer, 0, read)
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                }
+            }
+        }, "SplitSoundsPipePump")
+        worker.isDaemon = true
+        pumpThread = worker
+        worker.start()
+
+        return PumpStartResult(
+            true,
+            true,
+            targetDevice.id,
+            "kernelPipe(PathA=${shellTrackResult.second})",
+        )
+    }
+
+    private fun tryBuildShellAudioTrack(
+        context: Context,
+        targetDevice: AudioDeviceInfo,
+    ): Pair<AudioTrack?, String> {
         val trackAttrsBuilder = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -678,64 +842,52 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(3840)
 
-        val trackBuilder = AudioTrack.Builder()
-            .setAudioAttributes(trackAttrs)
-            .setAudioFormat(trackFormat)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(minTrackBytes)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-        }
+        val modes = listOf(
+            Triple("lowLatency", true, minTrackBytes),
+            Triple("standard", false, minTrackBytes * 2),
+        )
+        val errors = mutableListOf<String>()
 
-        val audioTrack = runCatching { trackBuilder.build() }.getOrElse { e ->
-            return false to "AudioTrack build failed: ${e.message ?: e.javaClass.simpleName}"
-        }
-        if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { audioTrack.release() }
-            return false to "AudioTrack failed to initialize (state=${audioTrack.state})"
-        }
+        for ((label, lowLatency, bufBytes) in modes) {
+            val built = runCatching {
+                val builder = AudioTrack.Builder()
+                    .setAudioAttributes(trackAttrs)
+                    .setAudioFormat(trackFormat)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(bufBytes)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    builder.setContext(context)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(
+                        if (lowLatency) AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                        else AudioTrack.PERFORMANCE_MODE_NONE,
+                    )
+                }
+                builder.build()
+            }.getOrElse { e ->
+                val cause = e.cause ?: e
+                errors.add("$label:${cause.javaClass.simpleName}:${cause.message}")
+                null
+            }
 
-        val preferredSet = audioTrack.setPreferredDevice(targetDevice)
-        if (!preferredSet) {
-            runCatching { audioTrack.release() }
-            return false to "AudioTrack.setPreferredDevice(${friendlyDeviceName(targetDevice)}) returned false"
-        }
-
-        runCatching {
-            audioRecord.startRecording()
-            audioTrack.play()
-        }.onFailure { e ->
-            runCatching { audioTrack.release() }
-            return false to "Loopback start failed: ${e.message ?: e.javaClass.simpleName}"
-        }
-
-        activePolicy = policy
-        activeAudioRecord = audioRecord
-        activeAudioTrack = audioTrack
-        activeAffinityUids = emptyList()
-        pumpRunning.set(true)
-
-        val chunkBytes = (minTrackBytes / 2).coerceIn(1920, 4096)
-        val worker = Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            val buffer = ByteArray(chunkBytes)
-            while (pumpRunning.get() && !Thread.currentThread().isInterrupted) {
-                val read = runCatching { audioRecord.read(buffer, 0, buffer.size) }.getOrDefault(-1)
-                if (read > 0) {
-                    val written = runCatching {
-                        audioTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
-                    }.getOrDefault(-1)
-                    if (written < 0) break
-                } else if (read < 0) {
-                    break
+            if (built != null) {
+                if (built.state == AudioTrack.STATE_INITIALIZED) {
+                    val preferredSet = built.setPreferredDevice(targetDevice)
+                    if (preferredSet) {
+                        return built to "shellAudioTrack($label)"
+                    } else {
+                        errors.add("$label:setPreferredDevice(${friendlyDeviceName(targetDevice)})=false")
+                        runCatching { built.release() }
+                    }
+                } else {
+                    errors.add("$label:state=${built.state}")
+                    runCatching { built.release() }
                 }
             }
-        }, "SplitSoundsPcmPump")
-        worker.isDaemon = true
-        pumpThread = worker
-        worker.start()
+        }
 
-        return true to "PCM pump started"
+        return null to errors.joinToString("; ")
     }
 
     private fun applySpeakerProductStrategy(
@@ -1003,6 +1155,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         pumpRunning.set(false)
         val record = activeAudioRecord
         val track = activeAudioTrack
+        val pipeFd = activePipeWriteFd
         val worker = pumpThread
 
         runCatching { record?.stop() }
@@ -1011,6 +1164,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
             track?.flush()
             track?.stop()
         }
+        runCatching { pipeFd?.close() }
         runCatching { worker?.interrupt() }
         runCatching { worker?.join(300L) }
         runCatching { record?.release() }
@@ -1018,6 +1172,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
 
         activeAudioRecord = null
         activeAudioTrack = null
+        activePipeWriteFd = null
         pumpThread = null
     }
 
@@ -1109,6 +1264,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
                 "AudioService:W",
                 "AudioPolicy:W",
                 "AudioRecord:E",
+                "AudioTrack:E",
                 "APM_AudioPolicyManager:W",
             ).redirectErrorStream(true).start()
             val output = readProcessOutput(process)
@@ -1169,11 +1325,6 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         }.getOrNull()
     }
 
-    /**
-     * Context wrapper matching UID 2000 (com.android.shell) across packageName, opPackageName,
-     * and Android 12+ AttributionSource so AudioPolicy and AudioRecord pass Android 14-17
-     * AppOps / AudioFlinger attribution validation.
-     */
     private class ShellAttributionContext(
         base: Context,
         private val shellPackage: String,
@@ -1201,6 +1352,7 @@ class SplitRoutingUserService : ISplitRoutingUserService.Stub {
         private const val SHELL_UID = 2000
         private const val SHELL_PACKAGE_NAME = "com.android.shell"
         private const val SAMPLE_RATE_HZ = 48_000
+        private const val PCM_CHUNK_BYTES = 3840
         private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9._]+$")
 
         private val FULL_SPEAKER_USAGES = listOf(

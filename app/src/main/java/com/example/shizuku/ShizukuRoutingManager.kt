@@ -4,11 +4,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.service.quicksettings.TileService
 import com.example.BuildConfig
 import com.example.tile.SplitSoundsTileService
+import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +74,17 @@ class ShizukuRoutingManager(private val context: Context) {
     @Volatile
     private var bindDeferred: CompletableDeferred<ISplitRoutingUserService?>? = null
 
+    @Volatile
+    private var localPipeReadFd: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var localPipeAudioTrack: AudioTrack? = null
+
+    @Volatile
+    private var localPipeThread: Thread? = null
+
+    private val localPipeRunning = AtomicBoolean(false)
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, SplitRoutingUserService::class.java.name),
@@ -99,6 +119,7 @@ class ShizukuRoutingManager(private val context: Context) {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            stopLocalPipePlayer()
             userService = null
             bindDeferred?.complete(null)
             bindDeferred = null
@@ -130,6 +151,7 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        stopLocalPipePlayer()
         userService = null
         _state.update { current ->
             current.copy(
@@ -254,29 +276,73 @@ class ShizukuRoutingManager(private val context: Context) {
                 IllegalStateException("Shizuku routing worker unavailable. Make sure Shizuku is running and authorized."),
             )
 
+        stopLocalPipePlayer()
+
         val clientAppUid = context.applicationInfo.uid
-        val rawResponse = runCatching {
-            service.applyExclusiveBluetoothSplit(
-                btAppUid,
-                btAppLabel,
-                btDeviceId,
-                speakerDeviceId,
-                clientAppUid,
-            )
-        }.getOrElse { e ->
-            return@withContext Result.failure(
-                IllegalStateException("Shizuku IPC failed: ${e.localizedMessage ?: "disconnected"}"),
-            )
+        val pipePair = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
+        val pipeReadFd = pipePair?.getOrNull(0)
+        val pipeWriteFd = pipePair?.getOrNull(1)
+
+        val rawResponse = try {
+            runCatching {
+                service.applyExclusiveBluetoothSplit(
+                    btAppUid,
+                    btAppLabel,
+                    btDeviceId,
+                    speakerDeviceId,
+                    clientAppUid,
+                    pipeWriteFd,
+                )
+            }.getOrElse { e ->
+                runCatching { pipeReadFd?.close() }
+                return@withContext Result.failure(
+                    IllegalStateException("Shizuku IPC failed: ${e.localizedMessage ?: "disconnected"}"),
+                )
+            }
+        } finally {
+            // Close our client copy of the write end; Shizuku dup()'d its own copy if using pipe mode.
+            runCatching { pipeWriteFd?.close() }
         }
 
-        if (rawResponse.startsWith("OK|")) {
-            val parts = rawResponse.split("|", limit = 3)
-            val strategy = parts.getOrElse(1) { "Exclusive Split" }
-            val summary = parts.getOrElse(2) { "$btAppLabel → Connected BT • Others → Speaker" }
+        if (rawResponse.startsWith("OK|") || rawResponse.startsWith("OK_PIPE|")) {
+            val isPipe = rawResponse.startsWith("OK_PIPE|")
+            val strategy: String
+            val summary: String
+
+            if (isPipe) {
+                val parts = rawResponse.split("|", limit = 4)
+                val targetDeviceId = parts.getOrNull(1)?.toIntOrNull() ?: speakerDeviceId
+                strategy = parts.getOrElse(2) { "Exclusive Loopback (Pipe)" }
+                summary = parts.getOrElse(3) { "$btAppLabel → Connected BT • Others → Speaker" }
+
+                val pipeStart = startLocalPipePlayer(pipeReadFd, targetDeviceId)
+                if (!pipeStart.first) {
+                    runCatching { pipeReadFd?.close() }
+                    runCatching { service.clearSplitRoutes() }
+                    val errDetail = "Local AudioTrack pipe failed: ${pipeStart.second}"
+                    _state.update {
+                        it.copy(
+                            availability = ShizukuAvailability.ERROR,
+                            activeBtAppPackage = null,
+                            activeBtAppLabel = null,
+                            activeRoutePackages = emptySet(),
+                            activeRouteSummary = "",
+                            activeStrategyLabel = "",
+                            lastDiagnosticMessage = errDetail,
+                        )
+                    }
+                    notifyQuickTileChanged()
+                    return@withContext Result.failure(IllegalStateException(errDetail))
+                }
+            } else {
+                runCatching { pipeReadFd?.close() }
+                val parts = rawResponse.split("|", limit = 3)
+                strategy = parts.getOrElse(1) { "Exclusive Split" }
+                summary = parts.getOrElse(2) { "$btAppLabel → Connected BT • Others → Speaker" }
+            }
 
             val ignoredNow = _state.value.multiSoundIgnoredPackages.toMutableSet()
             if (autoApplyMultiSound) {
-                // Keep the chosen Bluetooth app able to play normally, and stop other media/social apps from pausing it
                 otherMediaPackagesToProtect
                     .filter { it != btAppPackage && it != context.packageName }
                     .distinct()
@@ -303,6 +369,7 @@ class ShizukuRoutingManager(private val context: Context) {
             notifyQuickTileChanged()
             Result.success(summary)
         } else {
+            runCatching { pipeReadFd?.close() }
             val errDetail = rawResponse.removePrefix("ERR|").ifBlank { "AudioPolicy registration failed." }
             _state.update {
                 it.copy(
@@ -321,6 +388,7 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     suspend fun clearTrueSplit(): Result<String> = withContext(Dispatchers.IO) {
+        stopLocalPipePlayer()
         val service = userService
         if (service != null) {
             runCatching { service.clearSplitRoutes() }
@@ -411,6 +479,9 @@ class ShizukuRoutingManager(private val context: Context) {
             appendLine("Shizuku Running (Binder): ${s.isBinderAlive}")
             appendLine("Permission Granted: ${s.hasPermission}")
             appendLine("Worker Bound: ${s.isServiceBound}")
+            if (localPipeRunning.get()) {
+                appendLine("Local Pipe Playback: active (${localPipeThread?.isAlive == true})")
+            }
         }
         if (service == null) {
             localSummary + "Status: ${_state.value.lastDiagnosticMessage}"
@@ -421,12 +492,134 @@ class ShizukuRoutingManager(private val context: Context) {
     }
 
     fun release() {
+        stopLocalPipePlayer()
         runCatching { userService?.clearSplitRoutes() }
         runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) }
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
         userService = null
+    }
+
+    private fun startLocalPipePlayer(
+        readFd: ParcelFileDescriptor?,
+        targetDeviceId: Int,
+    ): Pair<Boolean, String> {
+        if (readFd == null) return false to "Pipe read FD unavailable"
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false to "AudioManager unavailable"
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val targetDevice = outputs.firstOrNull { it.id == targetDeviceId }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            ?: return false to "Target output device not found"
+
+        val trackAttrsBuilder = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            trackAttrsBuilder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+        }
+        val trackAttrs = trackAttrsBuilder.build()
+
+        val trackFormat = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(LOCAL_SAMPLE_RATE_HZ)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            LOCAL_SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(3840)
+
+        var builtTrack: AudioTrack? = null
+        var lastErr = ""
+        for ((lowLatency, bufSize) in listOf(true to minBuf, false to (minBuf * 2))) {
+            val candidate = runCatching {
+                val builder = AudioTrack.Builder()
+                    .setAudioAttributes(trackAttrs)
+                    .setAudioFormat(trackFormat)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(bufSize)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(
+                        if (lowLatency) AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                        else AudioTrack.PERFORMANCE_MODE_NONE,
+                    )
+                }
+                builder.build()
+            }.getOrElse { e ->
+                lastErr = e.message ?: e.javaClass.simpleName
+                null
+            }
+            if (candidate != null && candidate.state == AudioTrack.STATE_INITIALIZED) {
+                builtTrack = candidate
+                break
+            }
+            runCatching { candidate?.release() }
+        }
+
+        val audioTrack = builtTrack ?: return false to lastErr.ifBlank { "Cannot create local AudioTrack" }
+        if (!audioTrack.setPreferredDevice(targetDevice)) {
+            runCatching { audioTrack.release() }
+            return false to "setPreferredDevice failed"
+        }
+
+        runCatching { audioTrack.play() }.onFailure { e ->
+            runCatching { audioTrack.release() }
+            return false to (e.message ?: e.javaClass.simpleName)
+        }
+
+        localPipeReadFd = readFd
+        localPipeAudioTrack = audioTrack
+        localPipeRunning.set(true)
+
+        val worker = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val buffer = ByteArray(LOCAL_PCM_CHUNK_BYTES)
+            runCatching {
+                FileInputStream(readFd.fileDescriptor).use { input ->
+                    while (localPipeRunning.get() && !Thread.currentThread().isInterrupted) {
+                        val read = input.read(buffer)
+                        if (read > 0) {
+                            val written = runCatching {
+                                audioTrack.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
+                            }.getOrDefault(-1)
+                            if (written < 0) break
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                }
+            }
+        }, "SplitSoundsLocalPipeOut")
+        worker.isDaemon = true
+        localPipeThread = worker
+        worker.start()
+
+        return true to "Active"
+    }
+
+    private fun stopLocalPipePlayer() {
+        localPipeRunning.set(false)
+        val fd = localPipeReadFd
+        val track = localPipeAudioTrack
+        val worker = localPipeThread
+
+        runCatching { fd?.close() }
+        runCatching {
+            track?.pause()
+            track?.flush()
+            track?.stop()
+        }
+        runCatching { worker?.interrupt() }
+        runCatching { worker?.join(300L) }
+        runCatching { track?.release() }
+
+        localPipeReadFd = null
+        localPipeAudioTrack = null
+        localPipeThread = null
     }
 
     private fun ensureUserServiceBindAsync() {
@@ -503,9 +696,11 @@ class ShizukuRoutingManager(private val context: Context) {
 
     companion object {
         const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
-        // Official GitHub Releases (v13.6.0+ works on Android 16; Google Play build is outdated and blocked on Pixel Android 16)
+        // Official GitHub Releases (v13.6.0+ works on Android 16/17; Google Play build is outdated)
         const val SHIZUKU_GITHUB_URL = "https://github.com/RikkaApps/Shizuku/releases"
         const val SHIZUKU_USB_START_CMD = "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
         private const val SHIZUKU_PERMISSION_REQUEST_CODE = 4201
+        private const val LOCAL_SAMPLE_RATE_HZ = 48_000
+        private const val LOCAL_PCM_CHUNK_BYTES = 3840
     }
 }
